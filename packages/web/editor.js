@@ -433,9 +433,15 @@ export function mountEditor(root, deck) {
     ctx.plugins.forEach(p => p.statusChanged?.());
   }
   function markStrip(index) {
-    $('#pagestrip', root).querySelectorAll('button').forEach((b, i) => {
-      b.setAttribute('aria-current', String(i === index));
-      if (i === index) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const strip = $('#pagestrip', root);
+    const focusInStrip = strip.contains(document.activeElement);
+    strip.querySelectorAll('button').forEach(b => {
+      const current = Number(b.dataset.index) === index;
+      b.setAttribute('aria-current', String(current));
+      if (current) {
+        if (focusInStrip) b.focus({ preventScroll: true });
+        b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
     });
   }
   ctx.renderStrip = renderStrip;
@@ -493,7 +499,13 @@ export function mountEditor(root, deck) {
       if (ev.ok) {
         // CSS だけ差し替えたときは読み込み直さないので、差し替え後に描いた色を読む機能へ知らせる
         if (ev.theme_only && preview.frame && !preview.pending && preview.client?.snapshot?.hasReferences === false) preview.setTheme(ev.theme, ev.version, ev.version).then(() => ctx.plugins.forEach(p => p.previewThemed?.()));
-        else preview.load(ev.version);
+        else {
+          // An asset can change without a new manuscript revision. Finish the
+          // current input so the deferred frame can show the updated figure.
+          preview.load(ev.version, ev.assets_changed
+            ? () => ctx.blocks?.finish()?.catch(e => toast(e.message))
+            : undefined);
+        }
       }
       await refreshStructure();
       if (!alive) return;

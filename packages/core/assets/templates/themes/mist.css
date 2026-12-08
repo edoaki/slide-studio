@@ -33,6 +33,7 @@
 #stage .slide{--panel-inset:16px 20px;--panel-radius:20px;isolation:isolate;background:linear-gradient(128deg,color-mix(in oklch,var(--wash-sky) 65%,var(--wash-blue)),color-mix(in oklch,var(--wash-lilac) 85%,var(--wash-deep)) 55%,color-mix(in oklch,var(--wash-mint) 80%,var(--wash-teal)))}
 
 /* 半透明の白いパネル：下の色をわずかに透かす */
+#stage .slide:not(.cover):not(.section-slide)::before{--layout-boundary:panel}
 #stage .slide::before{content:'';position:absolute;inset:var(--panel-inset);z-index:-1;pointer-events:none;box-sizing:border-box;
   border:1px solid color-mix(in srgb,#fff 80%,transparent);border-radius:var(--panel-radius);
   background:color-mix(in srgb,#fff 88%,transparent);
@@ -88,7 +89,7 @@
 #stage .toc-slide .toc-label{min-width:0}
 
 /* 表：見出しの下に太い線、本文の行は半透明の白 */
-#stage table{font-size:.85em;width:auto;max-width:100%;line-height:1.6;margin:0;border-collapse:collapse;background:color-mix(in srgb,#fff 70%,transparent)}
+#stage table{font-size:.85em;line-height:1.6;margin-block:0;border-collapse:collapse;background:color-mix(in srgb,#fff 70%,transparent)}
 #stage table th{background:none;color:var(--header);font-weight:700;letter-spacing:.04em;border-bottom:2px solid var(--header)}
 #stage table td{border-bottom:1px solid var(--rule)}
 

@@ -90,7 +90,7 @@ test('legacy chat opens on entry despite stored hidden state and viewport width'
 
 for (const action of ['close', 'reload', 'quit'] as const) test(`desktop autosave completes a delayed source write before ${action}`, {timeout:60000}, async t => {
  const {ws,page,app}=await setup(t,DOC);await rawMode(page);
- await app.evaluate(({dialog})=>{dialog.showMessageBoxSync=()=>{throw Error('Unexpected unsaved dialog');};});
+ await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>{throw Error('Unexpected unsaved dialog');};});
  await page.route('**/api/deck/talk/source',async route=>{if(route.request().method()==='PUT')await new Promise(r=>setTimeout(r,700));await route.continue();});
  await typeAt(page,'最初の段落','自動保存');
  if(action==='reload'){
@@ -107,7 +107,7 @@ for (const action of ['close', 'reload', 'quit'] as const) test(`desktop autosav
 
 for (const action of ['close', 'reload'] as const) test(`desktop autosave failure keeps the editor and input open on ${action}`, {timeout:60000}, async t => {
  const {ws,page,app}=await setup(t,DOC);await rawMode(page);
- await app.evaluate(({dialog})=>{(globalThis as any).unexpectedSaveDialog=false;dialog.showMessageBoxSync=()=>{(globalThis as any).unexpectedSaveDialog=true;return 1;};});
+ await app.evaluate(({dialog})=>{(globalThis as any).saveDialogShown=false;dialog.showMessageBox=async()=>{(globalThis as any).saveDialogShown=true;return {response:1,checkboxChecked:false};};});
  let fail=true;await page.route('**/api/deck/talk/source',async route=>{if(fail&&route.request().method()==='PUT')await route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'save unavailable'})});else await route.continue();});
  await typeAt(page,'最初の段落','保持する');
  await page.evaluate(()=>(window as any).sameDocument=true);
@@ -116,7 +116,7 @@ for (const action of ['close', 'reload'] as const) test(`desktop autosave failur
  assert.equal(page.isClosed(),false);assert.equal(await page.evaluate(()=>(window as any).sameDocument),true);
  assert.match(await page.locator('.raw textarea').inputValue(),/最初の段落保持する/);
  assert.doesNotMatch(await readFile(ws.qmd('talk'),'utf8'),/保持する/);
- assert.equal(await app.evaluate(()=>(globalThis as any).unexpectedSaveDialog),false);
+ assert.equal(await app.evaluate(()=>(globalThis as any).saveDialogShown),action==='close');
  fail=false;await clean(page);assert.match(await readFile(ws.qmd('talk'),'utf8'),/保持する/);
 });
 
@@ -140,7 +140,7 @@ for(const failFirst of [false,true])test(`desktop autosave retains a newly inser
  await page.route('**/api/deck/talk/chunks',async route=>{if(fail&&route.request().method()==='POST'&&route.request().postDataJSON()?.action==='markdown')await route.fulfill({status:503,json:{error:'conversion unavailable'}});else await route.continue();});
  const frame=page.frameLocator('#slideBox > iframe:not(.loading)');await frame.locator('.slide.active p').filter({hasText:'最初の段落。'}).click();await page.keyboard.press('Alt+KeyS');await frame.locator('.slide-studio-editing').fill('新しい段落も自動保存');
  const window=await app.browserWindow(page);
- if(failFirst){await window.evaluate(w=>{setTimeout(()=>w.close(),0);});await new Promise(r=>setTimeout(r,1000));assert.equal(page.isClosed(),false,'A failed block conversion must not close the editor');assert.equal(await page.locator('#status').innerText(),'保存待ち');assert.ok(await page.evaluate(()=>!dispatchEvent(new Event('beforeunload',{cancelable:true}))));assert.doesNotMatch(await readFile(ws.qmd('talk'),'utf8'),/新しい段落も自動保存/);fail=false;}
+ if(failFirst){await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});});await window.evaluate(w=>{setTimeout(()=>w.close(),0);});await new Promise(r=>setTimeout(r,1000));assert.equal(page.isClosed(),false,'A failed block conversion must not close the editor');assert.equal(await page.locator('#status').innerText(),'保存待ち');assert.ok(await page.evaluate(()=>!dispatchEvent(new Event('beforeunload',{cancelable:true}))));assert.doesNotMatch(await readFile(ws.qmd('talk'),'utf8'),/新しい段落も自動保存/);fail=false;}
  const closed=page.waitForEvent('close');await window.evaluate(w=>{setTimeout(()=>w.close(),0);});await closed;const source=await readFile(ws.qmd('talk'),'utf8');assert.match(source,/最初の段落。\n\n新しい段落も自動保存\n\n二番目の段落。/);assert.equal(source.split('新しい段落も自動保存').length,2);
 });
 
@@ -150,7 +150,7 @@ test('legacy directional block insertion ignores empty input and adds adjacent c
 });
 
 test('desktop autosave retries a failed conversion of an existing paragraph',{timeout:60000},async t=>{
- const {ws,page,app}=await setup(t,DOC);let fail=true;await page.route('**/api/deck/talk/chunks',async route=>{if(fail&&route.request().method()==='POST'&&route.request().postDataJSON()?.action==='html')await route.fulfill({status:503,json:{error:'conversion unavailable'}});else await route.continue();});const frame=page.frameLocator('#slideBox > iframe:not(.loading)'),p=frame.locator('.slide.active p').filter({hasText:'最初の段落。'});await p.click();await p.click();await frame.locator('.slide-studio-editing').fill('変換の再試行');const window=await app.browserWindow(page);await window.evaluate(w=>{setTimeout(()=>w.close(),0);});await new Promise(r=>setTimeout(r,1000));assert.equal(page.isClosed(),false);assert.equal(await page.locator('#status').innerText(),'保存待ち');assert.ok(await page.evaluate(()=>!dispatchEvent(new Event('beforeunload',{cancelable:true}))));assert.doesNotMatch(await readFile(ws.qmd('talk'),'utf8'),/変換の再試行/);fail=false;const closed=page.waitForEvent('close');await window.evaluate(w=>{setTimeout(()=>w.close(),0);});await closed;assert.match(await readFile(ws.qmd('talk'),'utf8'),/変換の再試行/);
+ const {ws,page,app}=await setup(t,DOC);let fail=true;await page.route('**/api/deck/talk/chunks',async route=>{if(fail&&route.request().method()==='POST'&&route.request().postDataJSON()?.action==='html')await route.fulfill({status:503,json:{error:'conversion unavailable'}});else await route.continue();});const frame=page.frameLocator('#slideBox > iframe:not(.loading)'),p=frame.locator('.slide.active p').filter({hasText:'最初の段落。'});await p.click();await p.click();await frame.locator('.slide-studio-editing').fill('変換の再試行');await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});});const window=await app.browserWindow(page);await window.evaluate(w=>{setTimeout(()=>w.close(),0);});await new Promise(r=>setTimeout(r,1000));assert.equal(page.isClosed(),false);assert.equal(await page.locator('#status').innerText(),'保存待ち');assert.ok(await page.evaluate(()=>!dispatchEvent(new Event('beforeunload',{cancelable:true}))));assert.doesNotMatch(await readFile(ws.qmd('talk'),'utf8'),/変換の再試行/);fail=false;const closed=page.waitForEvent('close');await window.evaluate(w=>{setTimeout(()=>w.close(),0);});await closed;assert.match(await readFile(ws.qmd('talk'),'utf8'),/変換の再試行/);
 });
 
 for(const area of ['source','memo','new-block'] as const)test(`navigation waits for automatic ${area} saving before returning home`,{timeout:60000},async t=>{

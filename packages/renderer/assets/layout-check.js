@@ -122,7 +122,32 @@ export function layoutIssues(opt = {}) {
   const foot = e => e.closest('.citations') ? ['footer-overlap', '引用フッター'] : e.classList.contains('page-number') ? ['page-number', 'ページ番号'] : null;
   if (!frame) {
     const cs = getComputedStyle(root), inL = bounds.l + parseFloat(cs.paddingLeft), inR = bounds.r - parseFloat(cs.paddingRight);
+    // テーマが境界として指定した疑似要素の四辺を、描画に使った寸法で測る。
+    const limits = [];
+    for (const pseudo of ['::before', '::after']) {
+      const style = getComputedStyle(root, pseudo);
+      const role = style.getPropertyValue('--layout-boundary').trim();
+      if (!role || ['none', 'normal'].includes(style.content) || style.display === 'none' || style.visibility === 'hidden') continue;
+      if (role === 'panel') {
+        for (const side of ['left', 'right', 'top', 'bottom']) {
+          limits.push([side, parseFloat(style.getPropertyValue(side))]);
+        }
+      } else if (role === 'left-band' || role === 'right-band') {
+        const side = role === 'left-band' ? 'left' : 'right';
+        limits.push([side, parseFloat(style.getPropertyValue(side)) + parseFloat(style.width)]);
+      }
+    }
     for (const e of els) {
+      if (limits.length && !e.closest('.page-number,.citations,.footnote-small')) {
+        const q = hull(inks(e));
+        const gaps = { left: q.l - bounds.l, right: bounds.r - q.r, top: q.t - bounds.t, bottom: bounds.b - q.b };
+        const names = { left: '左', right: '右', top: '上', bottom: '下' };
+        for (const [side, inset] of limits) {
+          if (!(inset > 0 && inset - gaps[side] > EDGE)) continue;
+          const amount = Math.ceil(inset - gaps[side]);
+          flag(e, issue('warning', 'theme-boundary', `テーマの${names[side]}の枠に ${amount}px はみ出す`, e, [q], null, { side, amount }));
+        }
+      }
       if (foot(e) || e.closest('h1,h2')) continue;
       const q = hull(inks(e)); // 段落の箱が余白に入っても、文字が入っていなければ問題にしない
       if (q.l < inL - EDGE) flag(e, issue('warning', 'margin', '左の余白にはみ出す', e, [q], { ...q, r: Math.min(q.r, inL) }));

@@ -62,9 +62,9 @@ addEventListener('popstate', async event => {
   history.replaceState({ ...history.state, [entryKey]: entry }, '', location.href);
   route();
 });
-// iframe の外でも横スワイプは表示中のスライドへ渡す。
+// サムネイル列ではブラウザーの横スクロールを使う。
 addEventListener('wheel', e => {
-  if (document.querySelector('dialog[open]')) return;
+  if (e.target.closest?.('.pagestrip') || document.querySelector('dialog[open]')) return;
   const frame = document.querySelector('.present-screen iframe') || document.querySelector('#slideBox iframe:not(.loading)');
   if (frame) forwardWheel(frame, e);
 }, { passive: false, capture: true });

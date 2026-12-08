@@ -8,13 +8,14 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { _electron, chromium, type ElectronApplication, type Browser } from 'playwright-core';
 import { Workspace } from '../../packages/core/src/workspace.js';
+import { new_figure } from '../../packages/core/src/figures.js';
 const require = createRequire(import.meta.url);
 const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
 test('browser mode serves the same editor to Chrome and exports through the bundled renderer', {timeout: 90000, skip: !existsSync(chrome)}, async t => {
   const temp = await mkdtemp(join(tmpdir(), 'studio-browser-')), profile = join(temp, 'profile');
   const ws = Workspace.open(join(temp, 'workspace')); ws.new_deck('talk', 'test');
-  await writeFile(ws.qmd('talk'), '---\ntitle: ブラウザー版\ntopic: test\ntheme: default\n---\n\n## 本文 {#intro}\n\nブラウザーから編集する本文。\n\n## 次のページ {#next}\n\n次の本文。\n\n## 最後のページ {#last}\n\n最後の本文。\n');
+  await writeFile(ws.qmd('talk'), '---\ntitle: ブラウザー版\ntopic: test\ntheme: default\n---\n\n## 本文 {#intro}\n\nブラウザーから編集する本文。\n\n別の段落。\n\n## 次のページ {#next}\n\n次の本文。\n\n## 最後のページ {#last}\n\n最後の本文。\n');
   let app: ElectronApplication | undefined, browser: Browser | undefined;
   t.after(async () => { await browser?.close(); await app?.close(); await rm(temp, {recursive: true, force: true}); });
   const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
@@ -28,6 +29,36 @@ test('browser mode serves the same editor to Chrome and exports through the bund
   const page = await browser.newPage({viewport: {width: 1280, height: 860}, acceptDownloads: true}), errors: string[] = [];
   page.on('pageerror', error => { errors.push(error.message); console.error(error.message); });
   await page.goto(url);
+  await t.test('figure edits refresh the visible step and thumbnail while editing slide text', async figureTest => {
+    ws.new_deck('figure-update', 'figures');
+    const dir = await new_figure(ws, 'diagram', ws.shelf_dir('figures'));
+    const file = join(dir, 'figure.mjs');
+    const figure = (steps: string[]) => `const steps = ${JSON.stringify(steps)};
+      export default {id:'diagram', title:'図', steps,
+        renderStep(k) { return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="55">' + steps[k] + '</text></svg>'; }};`;
+    await writeFile(file, figure(['A', 'B', 'C']));
+    await writeFile(ws.qmd('figure-update'), '---\ntopic: figures\ntheme: default\n---\n\n## 最初\n\n本文\n\n## 図の見出し\n\n{{< fig figures/diagram >}}\n');
+    const page = await browser!.newPage();
+    figureTest.after(() => page.close());
+    const editorUrl = new URL(url);
+    editorUrl.pathname = '/deck/figure-update';
+    await page.goto(editorUrl.href);
+    const slide = page.frameLocator('#slideBox > iframe:not(.loading)').locator('.slide.active');
+    const image = slide.frameLocator('.animation iframe').locator('svg text');
+    const thumb = page.locator('#pagestrip button[data-index="1"]');
+    await page.locator('#stage[data-blocks=ready]').waitFor();
+    await thumb.click();
+    await page.locator('#stepNext').click();
+    await image.filter({hasText: /^B$/u}).waitFor();
+    await slide.locator('h2').click();
+    await slide.locator('h2[contenteditable=true]').fill('入力中の見出し');
+    await writeFile(file, figure(['W', 'X', 'Y', 'Z']));
+    await image.filter({hasText: /^X$/u}).waitFor();
+    await slide.locator('h2').filter({hasText: '入力中の見出し'}).waitFor();
+    assert.equal(await page.locator('#stepCount').innerText(), '2 / 4');
+    await thumb.locator('.steps i:nth-child(4)').waitFor({state:'attached'});
+    await t.waitFor(async () => assert.match(await readFile(ws.qmd('figure-update'), 'utf8'), /## 入力中の見出し/u));
+  });
   await t.test('manual update notifications persist across settings tabs', async () => {
     let state = { version: '0.1.0', availableVersion: '0.2.0', phase: 'available' };
     const actions: string[] = [];
@@ -68,6 +99,27 @@ test('browser mode serves the same editor to Chrome and exports through the bund
   await page.keyboard.press('Escape');
   await page.locator('.deck-card-wrap[data-deck=talk] .card').click();
   await page.locator('#stage[data-blocks=ready]').waitFor();
+  await t.test('thumbnail focus follows the displayed slide after arrow navigation', async () => {
+    const first = page.locator('#pagestrip button[data-index="0"]');
+    await first.click();
+    await page.keyboard.press('ArrowRight');
+    await page.locator('#pagestrip button[data-index="1"][aria-current="true"]:focus').waitFor();
+    assert.equal(await first.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+    await page.keyboard.press('ArrowLeft');
+    await page.locator('#pagestrip button[data-index="0"][aria-current="true"]:focus').waitFor();
+  });
+  await t.test('horizontal scrolling moves the thumbnail strip and keeps the current slide', async () => {
+    const strip = page.locator('#pagestrip');
+    await strip.evaluate(el => { el.style.maxWidth = '320px'; });
+    try {
+      await strip.locator('button[data-index="0"]').hover();
+      await page.mouse.wheel(120, 0);
+      await page.waitForFunction(() => document.querySelector('#pagestrip')!.scrollLeft > 0);
+      assert.equal(await strip.locator('[aria-current="true"]').getAttribute('data-index'), '0');
+    } finally {
+      await strip.evaluate(el => { el.style.removeProperty('max-width'); el.scrollLeft = 0; });
+    }
+  });
   const settingsButton = page.getByRole('button', {name: '設定', exact: true});
   for (const editorHidden of [false, true]) {
     await page.evaluate(hidden => document.body.classList.toggle('editor-off', hidden), editorHidden);
@@ -158,8 +210,82 @@ test('browser mode serves the same editor to Chrome and exports through the bund
     } finally { await page.getByRole('tab', {name: 'スライド', exact: true}).click(); }
   });
   const paragraph = frame.locator('.slide.active [data-slide-studio]').filter({hasText: 'ブラウザーから編集する本文。'});
+  await t.test('slash opens math from the slide and both manuscript views', async () => {
+    const math = page.getByRole('menuitem', {name: '数式', exact: true});
+    await paragraph.click();
+    await page.keyboard.press('/');
+    await math.click({timeout: 4000});
+    await page.getByRole('textbox', {name: '数式', exact: true}).press('Escape');
+    const card = page.locator('#qblocks .card').filter({hasText: 'ブラウザーから編集する本文。'}).first();
+    await card.click();
+    const input = page.locator('#qblocks textarea.text');
+    const original = await input.inputValue();
+    await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(3, 3));
+    await page.locator('#blockTools').waitFor();
+    const toolbarStayedVisible = page.evaluate(() => new Promise<boolean>(resolve => {
+      document.addEventListener('input', () => resolve(!document.querySelector<HTMLElement>('#blockTools')!.hidden), {once: true});
+    }));
+    await input.press('/');
+    assert.ok(await toolbarStayedVisible, 'typing in the selected card keeps the slide toolbar visible');
+    await math.waitFor({timeout: 4000});
+    await input.press('Escape');
+    await input.fill(original);
+    await input.press('Escape');
+    await page.locator('#syntaxToggle').click();
+    const raw = page.getByRole('textbox', {name: 'qmd', exact: true});
+    const source = await raw.inputValue();
+    await raw.focus();
+    await raw.evaluate((el: HTMLTextAreaElement) => {
+      const end = el.value.indexOf('ブラウザーから編集する本文。') + 'ブラウザーから編集する本文。'.length;
+      el.setSelectionRange(end, end);
+    });
+    await raw.press('/');
+    await raw.pressSequentially('math');
+    await raw.press('Enter');
+    await page.getByRole('textbox', {name: '数式', exact: true}).press('Escape');
+    assert.equal(await raw.inputValue(), source);
+    await page.locator('#blocksMode').click();
+    await page.locator('#pagestrip button[data-index="0"]').click();
+    await page.keyboard.press('Escape');
+  });
+  const otherParagraph = frame.locator('.slide.active p').filter({hasText: '別の段落。'});
+  await t.test('one outside click dismisses an empty insertion and keeps the clicked block selected', async () => {
+    const before = await readFile(ws.qmd('talk'), 'utf8');
+    await paragraph.click();
+    await page.keyboard.press('Alt+KeyS');
+    await frame.locator('.slide-studio-new.slide-studio-editing').waitFor();
+    await otherParagraph.click();
+    await frame.locator('.slide-studio-new').waitFor({state: 'detached', timeout: 3000});
+    await page.locator('#blockTools[data-mode=format]').waitFor({state: 'detached', timeout: 3000});
+    await otherParagraph.and(frame.locator('.slide-studio-selected')).waitFor({timeout: 3000});
+    assert.equal(await readFile(ws.qmd('talk'), 'utf8'), before);
+    await page.keyboard.press('Escape');
+  });
   await paragraph.click(); await paragraph.click();
-  const editing = frame.locator('.slide-studio-editing'); await editing.fill('Chromeで編集して保存した本文。'); await editing.press('Escape');
+  const editing = frame.locator('.slide-studio-editing');
+  let failConversion = true;
+  await page.route('**/api/deck/talk/chunks', async route => {
+    if (route.request().postDataJSON()?.action === 'html' && failConversion) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return route.fulfill({status: 409, json: {error: '表示の更新を待ってから操作してください'}});
+    }
+    await route.continue();
+  });
+  try {
+    await editing.fill('Chromeで編集して保存した本文。');
+    await otherParagraph.click();
+    await otherParagraph.and(frame.locator('.slide-studio-selected')).waitFor({timeout: 4000});
+    await page.locator('#blockTools[data-mode=format]').waitFor({state: 'detached'});
+    assert.equal(await editing.count(), 0);
+    assert.equal(await page.locator('#status').innerText(), '保存待ち');
+    assert.doesNotMatch(await readFile(ws.qmd('talk'), 'utf8'), /Chromeで編集/);
+    failConversion = false;
+    const saved = await page.evaluate(async () => {
+      const path = '/web/app.js';
+      return (await import(path)).flushBeforeLeave();
+    });
+    assert.equal(saved, true);
+  } finally { await page.unroute('**/api/deck/talk/chunks'); }
   for (let attempt = 0; attempt < 100; attempt++) { if ((await readFile(ws.qmd('talk'), 'utf8')).includes('Chromeで編集')) break; await new Promise(r => setTimeout(r, 50)); }
   assert.match(await readFile(ws.qmd('talk'), 'utf8'), /Chromeで編集して保存した本文/);
   await t.test('table of contents opens shared text tools and saves size, color, and item padding', async () => {
@@ -691,7 +817,7 @@ test('browser mode serves the same editor to Chrome and exports through the bund
     await page.keyboard.press('Escape');
     await page.locator('.present-screen').waitFor({state:'detached'});
   });
-  await t.test('F returns from presentation even when browser fullscreen is denied', async () => {
+  await t.test('F and the back arrow return from presentation even when browser fullscreen is denied', async () => {
     const frame = page.locator('.present-screen iframe');
     const normal = page.frameLocator('.present-screen iframe');
     const trigger = page.getByRole('button', {name:'今のページから',exact:true});
@@ -717,6 +843,17 @@ test('browser mode serves the same editor to Chrome and exports through the bund
       await normal.locator('body').press('f');
       await frame.waitFor({state:'detached'});
       await preview.locator('.slide.active').filter({hasText:'次の本文。'}).waitFor();
+
+      await page.keyboard.press('f');
+      await normal.locator('.slide.active').filter({hasText:'次の本文。'}).waitFor();
+      const back = page.locator('.present-screen').getByRole('button', {name:'編集画面に戻る', exact:true});
+      await back.hover();
+      const tip = page.getByRole('tooltip').filter({hasText:'編集画面に戻る'});
+      await tip.and(page.locator('.show')).waitFor();
+      assert.deepEqual(await tip.locator('kbd').allTextContents(), ['F', 'Esc']);
+      await back.click();
+      await frame.waitFor({state:'detached'});
+      await trigger.and(page.locator(':focus')).waitFor();
     } finally {
       await page.evaluate(() => { Reflect.deleteProperty(document.documentElement, 'requestFullscreen'); });
     }
@@ -796,6 +933,49 @@ test('browser mode serves the same editor to Chrome and exports through the bund
   const saved = join(temp, 'export.html'); await (await download).saveAs(saved);
   assert.match(await readFile(saved, 'utf8'), /Chromeで編集して保存した本文/);
   await page.screenshot({path: '/tmp/slide-studio-desktop/browser-original-ui.png'});
+  await t.test('table width and side margins adapt to the contents of each slide or column', async () => {
+    const table = '| 特徴 | 実行可能率 |\n|---|---:|\n| なし | |';
+    const dense = table.replace('なし', '学習時に用いた特徴量の説明'.repeat(6));
+    const manyColumns = '| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |';
+    ws.new_deck('table-width', 'test');
+    for (const theme of ['mist', 'graphite']) {
+      await writeFile(ws.qmd('table-width'), `---\ntitle: 表\ntopic: test\ntheme: ${theme}\n---\n\n## 結果\n\n${table}\n\n${dense}\n\n:::: {.columns}\n::: {.column}\n${table}\n:::\n::: {.column}\n${dense}\n:::\n::::\n\n${manyColumns}\n`);
+      await page.goto(new URL('/deck/table-width', page.url()).href);
+      await page.locator('#stage[data-blocks=ready]').waitFor();
+      const widths = await frame.locator('.slide.active table').evaluateAll(tables => tables.map(el => {
+        const box = el.closest<HTMLElement>('.column, .slide')!;
+        const style = getComputedStyle(box), margins = getComputedStyle(el);
+        return {
+          width: (el as HTMLTableElement).offsetWidth,
+          available: box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+          left: parseFloat(margins.marginLeft), right: parseFloat(margins.marginRight),
+          padding: parseFloat(getComputedStyle(el.querySelector('th')!).paddingLeft),
+        };
+      }));
+      assert.equal(widths.length, 5);
+      for (const [index, {width, available, left, right}] of widths.entries()) {
+        assert.ok(Math.abs(left - right) <= 1);
+        const expected = available * (index % 2 === 0 ? 0.9 : 1);
+        assert.ok(Math.abs(width - expected) <= 1, `${theme}: ${width} / ${expected}`);
+      }
+      assert.equal(widths[0]!.padding, 48);
+      assert.ok(widths[2]!.padding < widths[0]!.padding && widths[2]!.padding > widths[4]!.padding);
+      assert.equal(widths[4]!.padding, 8);
+    }
+    const short = frame.locator('.slide.active table').first();
+    await short.click();
+    const edge = frame.locator('.bh.table-col').last();
+    await edge.waitFor();
+    const start = await edge.boundingBox(); assert.ok(start);
+    const x = start.x + start.width / 2, y = start.y + start.height / 2;
+    const saved = page.waitForResponse(r => r.url().endsWith('/source') && r.request().method() === 'PUT');
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x - 24, y, {steps: 4}); await page.mouse.up();
+    assert.ok((await saved).ok());
+    await page.reload();
+    await page.locator('#stage[data-blocks=ready]').waitFor();
+    const resized = await short.boundingBox(); assert.ok(resized);
+    assert.ok(Math.abs(resized.x + resized.width - (x - 24)) <= 2);
+  });
   await t.test('fixed-width table fits the content area and saves inner spacing', async () => {
     ws.new_deck('spacing', 'test');
     await writeFile(ws.qmd('spacing'), '---\ntitle: 表\ntopic: test\n---\n\n## 素材\n\n::: {style="--table-cols:263 501 422"}\n| 置き場所 | 入れるもの | 使い方 |\n|---|---|---|\n| 素材 | 画像 | 配置する |\n:::\n');
@@ -858,6 +1038,147 @@ test('browser mode serves the same editor to Chrome and exports through the bund
       await api(`/api/deck/spacing/chat/tabs/${id}`, {method: 'PATCH', body: {attach: [], name: '新しいタブ'}});
     }, tabId);
     await thumb.waitFor({state: 'detached'});
+  });
+  await t.test('dragging downward in chat keeps the clicked line as history refreshes', async () => {
+    const open = '**/chat/open';
+    const lines = Array.from({length: 60}, (_, i) => `本文 ${i + 1}`);
+    let tabId = '';
+    await page.route(open, async route => {
+      const response = await route.fetch(), state = await response.json();
+      tabId = state.tabs.find((t: {mode: string; open: boolean}) => t.open && t.mode === 'slides').id;
+      state.rounds.push({id: 'drag-history', tab: tabId, mode: 'slides', state: 'done', steps: [], time: Date.now() / 1000,
+        summary: 'サーバーへの指示\n\n1. 比較する\n2. 表を返す\nyomiyasu-check: executed via=verify run=example',
+        items: [{key: 'intro', label: 'エンコーダー　エージェントとタスクの相性の表現', text: lines.join('\n')}],
+        results: [{key: 'intro', label: '長いページタイトル'.repeat(8), ok: true, text: '図の行間を広げました。'.repeat(8)}]});
+      await route.fulfill({response, json: state});
+    });
+    try {
+      await page.reload();
+      const round = page.locator('.chat-round[data-round="drag-history"]');
+      const message = round.locator('.chat-sent .chat-item > span');
+      await message.waitFor({state: 'attached'});
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], {origin: new URL(page.url()).origin});
+      try {
+        const summary = 'サーバーへの指示\n\n1. 比較する\n2. 表を返す\n';
+        assert.equal(await round.locator('.chat-summary').textContent(), summary);
+        for (const [index, expected] of [summary, '図の行間を広げました。'.repeat(8)].entries()) {
+          await round.getByRole('button', {name: 'AIの回答をコピー'}).nth(index).click();
+          await t.waitFor(async () => assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected));
+        }
+      } finally { await page.context().clearPermissions(); }
+      for (const body of [message, round.locator('.chat-results .chat-item > span')]) {
+        const layout = await body.evaluate(el => {
+          const item = el.parentElement!, chip = item.querySelector('.chat-chip')!.getBoundingClientRect();
+          const status = item.querySelector('svg')?.getBoundingClientRect(), text = el.getBoundingClientRect();
+          return {belowTitle: text.top >= chip.bottom && (!status || text.top >= status.bottom), fullWidth: Math.abs(text.width - item.clientWidth) < 1,
+            headerFits: item.scrollWidth <= item.clientWidth};
+        });
+        assert.deepEqual(layout, {belowTitle: true, fullWidth: true, headerFits: true});
+      }
+      const [start, end] = await message.evaluate(el => {
+        const node = el.firstChild!;
+        const point = (label: string, after: boolean) => {
+          const offset = node.textContent!.indexOf(label) + (after ? label.length : 0);
+          const range = document.createRange();
+          range.setStart(node, offset); range.collapse(true);
+          const rect = range.getBoundingClientRect();
+          return {x: rect.x, y: rect.y + rect.height / 2};
+        };
+        const log = el.closest('.chat-log')!;
+        log.scrollTop += point('本文 30', false).y - log.getBoundingClientRect().top - 25;
+        return [point('本文 30', false), point('本文 32', true)];
+      });
+      const cursors = await message.evaluate((el, y) => {
+        const text = el.getBoundingClientRect();
+        return [text.left + 3, text.right - 3, text.right + 3].map(x =>
+          getComputedStyle(document.elementFromPoint(x, y)!).cursor);
+      }, start.y);
+      assert.deepEqual(cursors, ['text', 'text', 'text']);
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(start.x + 8, start.y);
+      // An actual tab update replaces the mocked history while the mouse is held.
+      await page.evaluate(async id => {
+        const {api} = await import('/web/api.js' as string);
+        await api(`/api/deck/spacing/chat/tabs/${id}`, {method: 'PATCH', body: {name: '選択中の更新'}});
+      }, tabId);
+      await page.locator('#chat [role=tab]').filter({hasText: '選択中の更新'}).first().waitFor();
+      await page.mouse.move(end.x, end.y, {steps: 6});
+      await page.mouse.up();
+      assert.equal(await page.evaluate(() => getSelection()?.toString()), lines.slice(29, 32).join('\n'));
+      await page.locator('.chat-input').click();
+      await message.waitFor({state: 'detached'});
+    } finally {
+      await page.mouse.up();
+      await page.unroute(open);
+    }
+  });
+  await t.test('chat history omits files changed outside the round scope', async () => {
+    const open = '**/chat/open';
+    await page.route(open, async route => {
+      const response = await route.fetch(), state = await response.json();
+      for (const tab of state.tabs.filter((t: {open: boolean}) => t.open)) {
+        const path = tab.mode === 'theme' ? 'themes/default.css' : tab.mode === 'memo' ? 'decks/spacing/memo.md' : 'decks/spacing/slides.qmd';
+        state.rounds.push({id: `files-${tab.id}`, tab: tab.id, mode: tab.mode, state: 'done', steps: [], time: Date.now() / 1000,
+          items: [{key: tab.mode === 'slides' ? 'deck' : tab.mode, text: '変更を確認'}],
+          agents: [{role: 'review', state: 'needs_fix', summary: '確認結果', issues: [
+            {target: '対象', message: '自動修正できる指摘', suggestion: '修正する'},
+            {target: '対象', message: '【要判断】どちらの定義を使いますか', suggestion: '定義を選ぶ'},
+          ]}],
+          files: {modified: [path], outside: ['outside.qmd']}, stray: ['unrelated.md']});
+      }
+      await route.fulfill({response, json: state});
+    });
+    try {
+      await page.reload();
+      for (const editorTab of ['qmd', 'memo', 'theme']) {
+        await page.locator(`#editor .ptabs [data-tab=${editorTab}]`).click();
+        const id = await page.locator('.chat-tablist [aria-selected=true]').getAttribute('data-tab');
+        const round = page.locator(`.chat-log [data-round="files-${id}"].chat-round`);
+        await round.locator('.chat-files').waitFor();
+        assert.doesNotMatch(await round.innerText(), /outside\.qmd|unrelated\.md/u);
+        assert.equal(await round.locator('.decision-needed').count(), 1);
+        assert.match(await round.locator('.decision-needed').innerText(), /どちらの定義/);
+        assert.doesNotMatch(await round.locator('.decision-needed').innerText(), /自動修正/);
+
+      }
+    } finally {
+      await page.unroute(open);
+      await page.locator('#editor .ptabs [data-tab=qmd]').click();
+    }
+  });
+  await t.test('applying a follow-up shows it in the conversation before the response and restores it on failure', async () => {
+    const open = '**/chat/open', apply = '**/rounds/slow-followup/apply';
+    let release!: () => void;
+    const responseGate = new Promise<void>(resolve => { release = resolve; });
+    await page.route(open, async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      const tab = state.tabs.find((t: {mode: string; open: boolean}) => t.open && t.mode === 'slides');
+      state.rounds.push({id: 'slow-followup', tab: tab.id, mode: 'slides', state: 'queued', time: Date.now() / 1000,
+        items: [{key: 'deck', label: '発表全体', text: '訂正した指示'}]});
+      await route.fulfill({response, json: state});
+    });
+    await page.route(apply, async route => {
+      await responseGate;
+      await route.fulfill({status: 409, json: {error: '反映できませんでした'}});
+    });
+    try {
+      await page.reload();
+      const button = page.getByRole('button', {name: '今すぐ反映', exact: true});
+      await button.click();
+      const message = page.locator('.chat-log .chat-round[data-round="slow-followup"]');
+      assert.match(await message.innerText(), /訂正した指示/);
+      assert.equal(await message.getByRole('status').innerText(), '反映中');
+      assert.equal(await button.count(), 0);
+      release();
+      await button.waitFor();
+      assert.equal(await message.count(), 0);
+    } finally {
+      release();
+      await page.unroute(open);
+      await page.unroute(apply);
+    }
   });
   await t.test('chat model picker shows Codex and Claude Code side by side and picks in one click', async () => {
     const models = Array.from({length: 14}, (_, i) => ({id: `gpt-${i}`, name: `GPT ${i}`, effort: 'medium', efforts: ['low', 'medium', 'high']}));
@@ -1053,3 +1374,61 @@ test('headless home sorts slides beside its heading and restores every trash kin
   assert.ok(!existsSync(htmlFile));
   assert.deepEqual(errors,[]);
 });
+
+for (const choice of ['retry', 'discard'] as const) {
+  test(`hidden desktop can cancel a failed close and then ${choice}`, {timeout: 30000}, async t => {
+    const temp = await mkdtemp(join(tmpdir(), 'studio-close-choice-'));
+    const ws = Workspace.open(join(temp, 'workspace'));
+    ws.new_deck('talk', 'test');
+    const original = '## 本文\n\n保存済みの段落。\n';
+    await writeFile(ws.qmd('talk'), original);
+    const env = {...process.env, SLIDE_STUDIO_ELECTRON_HOME: join(temp, 'profile')};
+    delete (env as NodeJS.ProcessEnv).ELECTRON_RUN_AS_NODE;
+    const app = await _electron.launch({executablePath: require('electron'),
+      args: [join(process.cwd(), 'dist/apps/desktop/main.js'), '--hidden', '--root', ws.root],
+      env: env as Record<string,string>});
+    t.after(async () => {
+      await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().forEach(w => w.destroy())).catch(() => {});
+      await app.close().catch(() => {});
+      await rm(temp, {recursive:true, force:true});
+    });
+    const page = await app.firstWindow();
+    await page.waitForFunction(() => !!sessionStorage.getItem('slide-studio:admin-token'));
+    await page.goto(new URL('/deck/talk', page.url()).href);
+    await page.locator('#stage[data-blocks=ready]').waitFor();
+    await page.locator('#syntaxToggle').click();
+    let canSave = false;
+    await page.route('**/api/deck/talk/source', route => {
+      if (route.request().method() === 'PUT' && !canSave) return route.fulfill({status:503,json:{error:'save unavailable'}});
+      return route.continue();
+    });
+    const raw = page.getByRole('textbox', {name:'qmd', exact:true});
+    await raw.fill((await raw.inputValue()).replace('保存済みの段落。', '未保存の段落。'));
+    // Substitute only the native sheet. Exercise the real close, save, retry and unload paths.
+    await app.evaluate(({BrowserWindow, dialog}) => new Promise<void>((resolve, reject) => {
+      dialog.showMessageBox = async (...args: unknown[]) => {
+        const options = args.at(-1) as Electron.MessageBoxOptions;
+        if (options.cancelId !== 1 || options.defaultId !== 0 || options.buttons?.[2] !== '保存せずに終了') reject(Error('unexpected close dialog'));
+        else resolve();
+        return {response:1, checkboxChecked:false};
+      };
+      BrowserWindow.getAllWindows().find(w => new URL(w.webContents.getURL()).pathname === '/deck/talk')!.close();
+    }));
+    assert.match(await raw.inputValue(), /未保存の段落/);
+    assert.equal(await readFile(ws.qmd('talk'), 'utf8'), original);
+    // Let the first write from the second close fail too. Only a retry may succeed.
+    await app.evaluate(({dialog}, choice) => {
+      dialog.showMessageBox = async () => ({response:choice === 'retry' ? 0 : 2, checkboxChecked:false});
+    }, choice);
+    if (choice === 'retry') {
+      page.once('response', function allowRetry(response) {
+        if (response.url().endsWith('/source') && response.status() === 503) canSave = true;
+        else page.once('response', allowRetry);
+      });
+    }
+    const closed = page.waitForEvent('close');
+    await app.evaluate(({app}) => { setTimeout(() => app.quit(), 0); });
+    await closed;
+    assert.equal(await readFile(ws.qmd('talk'), 'utf8'), choice === 'retry' ? original.replace('保存済み', '未保存') : original);
+  });
+}

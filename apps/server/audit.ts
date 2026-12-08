@@ -6,7 +6,7 @@ import { atomicWriteFile } from '../../packages/core/src/atomic.js';
 import { assertWorkspacePath, isInsideRoot } from '../../packages/core/src/paths.js';
 import { OutputService, version } from './output.js';
 
-type ImageState = {id: string; page: string; slide: number; step: number; image: string; image_sha256: string};
+type ImageState = {id: string; page: string; sourcePage: number | null; slide: number; step: number; image: string; image_sha256: string};
 type Issue = {id: string; level: string; [key: string]: unknown};
 type Review = {reviewer: string; states: Array<{id: string; note: string}>; decisions: Array<{id: string; decision: string; reason: string}>; visual_issues: string[]};
 interface Report {schema_version: number; audit_id: string; deck: string; version: unknown; checked_at: number; stable: boolean; states: ImageState[]; issues: Issue[]; review: Review | null; instructions: string}
@@ -28,14 +28,16 @@ function folder(ws: Workspace, deck: string, id: string) {
   const path = join(ws.state, 'audits', deck, id); safe(ws, path); return path;
 }
 export async function run(ws: Workspace, deck: string, output: OutputService) {
-  const id = randomUUID().replaceAll('-', ''), dir = folder(ws, deck, id), before = current(ws, deck);
+  const id = randomUUID().replaceAll('-', ''), dir = folder(ws, deck, id);
   const built = await output.audit(ws, deck), states: ImageState[] = [];
+  const before = {...built.result.version, engine};
   safe(ws,dir);
   mkdirSync(join(dir, 'shots'), {recursive: true});
   for (const shot of built.inspection.screenshots) {
     const name = `p${String(shot.slide + 1).padStart(2, '0')}-s${shot.step}`, image = join(dir, 'shots', name + '.png');
     await atomicWriteFile(image, shot.bytes, 0o600);
-    states.push({id: name, page: String(built.pages.find(p => p.index === shot.slide)?.id ?? ''), slide: shot.slide + 1, step: shot.step + 1, image, image_sha256: hash(Buffer.from(shot.bytes))});
+    const page = built.pages[shot.slide];
+    states.push({id: name, page: page?.id ?? '', sourcePage: page?.page ?? null, slide: shot.slide + 1, step: shot.step + 1, image, image_sha256: hash(Buffer.from(shot.bytes))});
   }
   const issues: Issue[] = [...built.result.errors, ...built.result.warnings].map((issue, index) => {
     const value: Issue = {...issue, id: 'issue-' + (index + 1)};

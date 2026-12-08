@@ -74,3 +74,23 @@ test('saved output remains readable during inspection and identical HTML reuses 
     release(); await check; await output.close();
   }
 });
+
+test('inspection accepts a regenerated figure index and saves the final version', async t => {
+  const pandocPath = process.env.SLIDE_STUDIO_PANDOC || join(process.cwd(), 'resources/pandoc/bin', process.platform === 'win32' ? 'pandoc.exe' : 'pandoc');
+  if (!(await import('node:fs')).existsSync(pandocPath)) return t.skip('Pandoc unavailable');
+  const root = mkdtempSync(join(tmpdir(), 'studio-figure-check-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const ws = Workspace.open(root);
+  ws.new_deck('talk', 'topic');
+  const dir = ws.figure_dir('topic/example');
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(join(dir, 'figure.mjs'), 'export default {renderStep() {return ""}};');
+  writeFileSync(ws.qmd('talk'), '---\ntopic: topic\ntheme: default\ntitle: Talk\n---\n\n## Page {#page}\n\n{{< fig topic/example >}}\n');
+  const initial = version(ws, 'talk');
+  const output = new OutputService({pandocPath, broadcast() {}, inspect: async () => ({slides:1,steps:[],screenshots:[]})});
+  t.after(() => output.close());
+  const result = await output.check(ws, 'talk');
+  assert.notEqual(result.version.deps, initial.deps);
+  assert.deepEqual(result.version, version(ws, 'talk'));
+  assert.equal(output.saved(ws, 'talk').stale, false);
+});

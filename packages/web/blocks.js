@@ -77,7 +77,7 @@ export function makeBlocks(ctx) {
       textSequence = event.sequence; textSnapshot = event.state;
       if (event.kind === 'input') input(event.html);
       else if (event.kind === 'cell') { moveCell(event.cell); }
-      else if (event.kind === 'finished') finishingText = finished(event.html, {created:event.created});
+      else if (event.kind === 'finished') finishingText = finished(event.html, event);
       else if (event.kind === 'link') format.openLink();
       format.update(); place();
     });
@@ -89,8 +89,18 @@ export function makeBlocks(ctx) {
     return result;
   }
   function beginText(key, html, opts = {}) {
+    const started = session;
+    started.startStructure ??= st;
     attachText(); textLease = crypto.randomUUID(); textSequence = 0;
-    return ctx.preview.client.request('text.begin', {lease:textLease,sourceVersion:frameSourceVersion(),key,html,...opts,cells:data?.chunks[key]?.cells}).then(state => {textSnapshot=state;format.update();place();}).catch(error => {endSession();toast(error.message);});
+    return ctx.preview.client.request('text.begin', {lease:textLease,sourceVersion:frameSourceVersion(),key,html,...opts,cells:data?.chunks[key]?.cells}).then(state => {
+      if (session !== started) return;
+      if (!state) throw new Error(S.blockWait);
+      textSnapshot = state; format.update(); place();
+    }).catch(error => {
+      if (session !== started) return;
+      if (started.failed) pendingEdit = started;
+      endSession(); reloadDeferred(); draw(); ctx.showStatus(); toast(error.message);
+    });
   }
   const remoteText = {
     start: (key,html,opts) => beginText(key,html,opts),
@@ -181,7 +191,9 @@ export function makeBlocks(ctx) {
     if (dead || !intent || intent.sourceVersion !== frameSourceVersion()) return;
     switch (intent.kind) {
       case 'select': {
-        if (readOnly || editing) return;
+        if (readOnly) return;
+        if (session?.leaving) { session.selectKey = intent.key; return; }
+        if (editing) return;
         if (intent.key != null && !knownKey(intent.key)) return;
         select(intent.key, {
           again: !!intent.again,
@@ -328,7 +340,7 @@ export function makeBlocks(ctx) {
       const first = st !== s;
       st = s;
       if (first) paintLayers();
-      if (want) { const w = want; want = null; select(w.select ?? op.keyAt(st, w.at, w.end), { keep: true }); }
+      if (want) { const w = want; want = null; select('select' in w ? w.select : op.keyAt(st, w.at, w.end), { keep: true }); }
       else if (first && !editing) select(selected);
       return st;
     }
@@ -424,7 +436,8 @@ export function makeBlocks(ctx) {
     } catch (e) { toast(e.message); return false; }
     finally { busy = false; draw(); }
   }
-  function startHeading(point) {
+  async function startHeading(point) {
+    if (pendingEdit && !await retryPendingEdit()) return;
     const p = fresh() && st.pages[ctx.preview.pageOfSlide(ctx.preview.index)];
     const editor = textEditor();
     if (editing || !live() || !p || p.generated || !editor) return;
@@ -434,7 +447,8 @@ export function makeBlocks(ctx) {
     addEventListener('pointerdown', outside, true);
     editor.startHeading(point); draw();
   }
-  function start(key = selected, point = null) {
+  async function start(key = selected, point = null) {
+    if (pendingEdit && !await retryPendingEdit()) return;
     if (editing || !live()) return;
     resetSpacing();
     select(key);
@@ -473,7 +487,13 @@ export function makeBlocks(ctx) {
     return info.html;
   }
   // スライドの外（原稿・チャットなど）を押しても編集を終える
-  function outside(e) { if (!bar.contains(e.target)) textEditor()?.finish?.(); }
+  function outside(e) {
+    if (session && !bar.contains(e.target)) {
+      session.leaving = true;
+      session.selectKey = null;
+      textEditor()?.finish?.();
+    }
+  }
   function input(html) {
     const s = session; if (!s || s.created) return;
     if (s.moving) { s.held = html; return; }
@@ -507,7 +527,7 @@ export function makeBlocks(ctx) {
           const r = await api(`/api/deck/${encodeURIComponent(ctx.deck)}/chunks`, { method: 'POST', body: { action: 'cell', key: s.key, text: s.last, row: cell.r, col: cell.c, html } });
           if (ctx.text !== s.last || ctx.locked || ctx.conflict) throw new Error(S.blockWait);
           const id = `${cell.r}/${cell.c}`, mark = ctx.editor.mark, grow = r.text.length - s.last.length;
-          ctx.setText(r.text, { history: s.lastCell !== id }); s.last = r.text; s.lastCell = id; follow = s.key;
+          ctx.setText(r.text, { history: s.lastCell !== id }); s.last = r.text; s.lastCell = id; if (!s.leaving) follow = s.key;
           if (mark) { ctx.editor.mark = { start: mark.start, end: mark.end + grow }; ctx.editor.highlight(); }
           s.failed = false; s.sent = html;
           return;
@@ -525,10 +545,13 @@ export function makeBlocks(ctx) {
         const before = text.length;
         if (s.cover) text = syncTitle(text);
         const shift = text.length - before;
-        ctx.setText(text, { history: s.last === s.text }); s.last = text; follow = key;
+        ctx.setText(text, { history: s.last === s.text }); s.last = text; if (!s.leaving) follow = key;
         if (s.mark) { ctx.editor.mark = { start: s.mark.start + shift, end: s.mark.end + shift + r.text.length - s.text.length }; ctx.editor.highlight(); }
         s.failed = false;
-      } catch (e) { s.failed = true; toast(e.message); }
+      } catch (e) {
+        if (!s.failed || s.error !== e.message) toast(e.message);
+        s.failed = true; s.error = e.message;
+      }
       if (!s.failed) s.sent = html;
     })();
     await s.running; s.running = null;
@@ -538,6 +561,12 @@ export function makeBlocks(ctx) {
   function endSession() {
     removeEventListener('pointerdown', outside, true);
     session = null; editing = false; ctx.preview.defer = false; armed = null;
+    configureFrame();
+  }
+  function reloadDeferred() {
+    const version = ctx.preview.deferredVersion;
+    ctx.preview.deferredVersion = null;
+    if (version != null) ctx.preview.load(version);
   }
   // Keep newly typed HTML until conversion has actually reached the source.
   // Conversion failure must not turn a pending insertion into a clean editor.
@@ -553,19 +582,53 @@ export function makeBlocks(ctx) {
         if (md && (!fresh || !write(pending.make(md, fresh), { finishSession: true }))) throw new Error(S.blockWait);
         pendingCreation = null;
         return true;
-      } catch (e) { toast(e.message); return false; }
+      } catch (e) {
+        if (pending.error !== e.message) toast(e.message);
+        pending.error = e.message;
+        return false;
+      }
     })();
     ctx.showStatus();
     try { return await committingCreation; } finally { committingCreation = null; ctx.showStatus(); }
   }
-  async function finished(html, { created = false } = {}) {
+  let pendingEdit = null;
+  async function retryPendingEdit() {
+    if (!pendingEdit) return true;
+    const s = pendingEdit;
+    if (!await sync(s)) return false;
+    if (pendingEdit === s) pendingEdit = null;
+    ctx.showStatus();
+    return true;
+  }
+  function selectDestination(s) {
+    if (!s.leaving) return;
+    const original = s.startStructure, target = op.find(original, s.selectKey)?.chunk;
+    // Chunk keys are positional. A deletion or insertion above the clicked
+    // paragraph can change its key. Match its unchanged source range.
+    follow = null; want = null;
+    let key = null;
+    if (target) {
+      const before = original.text, after = ctx.text;
+      if (before.slice(0, target.end) === after.slice(0, target.end)) key = target.key;
+      else {
+        const shift = after.length - before.length;
+        if (target.start + shift >= 0 && before.slice(target.start) === after.slice(target.start + shift)) {
+          want = {at: target.start + shift, end: target.end + shift};
+        }
+      }
+    }
+    select(key);
+    if (want) refresh();
+  }
+  async function finished(html, { created = false, selectKey } = {}) {
     const s = session;
+    if (selectKey !== undefined) { s.leaving = true; s.selectKey = selectKey; }
     if (created) {
       endSession();
-      const v = ctx.preview.deferredVersion; ctx.preview.deferredVersion = null;
       if (html) pendingCreation = { html, make: s.make };
       const ok = await commitCreation();
-      if (v && ok) ctx.preview.load(v);
+      selectDestination(s);
+      reloadDeferred();
       draw();
       return ok;
     }
@@ -573,7 +636,7 @@ export function makeBlocks(ctx) {
     clearTimeout(s.timer);
     if (html !== null) { s.html = html; s.htmlCell = s.cell; }
     const ok = await sync(s);
-    if (!ok) {
+    if (!ok && !s.leaving) {
       // Finishing in the frame removes contenteditable before conversion is
       // acknowledged. Reopen the same input rather than replace it with the
       // last saved preview. Keep its history and source revision for retry.
@@ -584,11 +647,12 @@ export function makeBlocks(ctx) {
       draw(); ctx.showStatus();
       return false;
     }
+    if (!ok) pendingEdit = s;
     endSession();
-    const v = ctx.preview.deferredVersion;
-    ctx.preview.deferredVersion = null;
-    if (v) ctx.preview.load(v);
-    draw();
+    selectDestination(s);
+    reloadDeferred();
+    draw(); ctx.showStatus();
+    return ok;
   }
 
   // ------------------------------------------------------------ キーの操作
@@ -609,7 +673,7 @@ export function makeBlocks(ctx) {
   async function addBlock(dir) {
     if (adding || editing) return;
     adding = true;
-    try { if (!await commitCreation()) return; if (!await whenLive()) { toast(S.blockWait); return; } } finally { adding = false; }
+    try { if (!await retryPendingEdit() || !await commitCreation()) return; if (!await whenLive()) { toast(S.blockWait); return; } } finally { adding = false; }
     const f = found(), w = textEditor();
     if (!f || editing || !w || op.coverPart(f.chunk)) return;
     const key = selected, c = f.chunk, o = op.outer(c);
@@ -627,6 +691,7 @@ export function makeBlocks(ctx) {
     editing = true; ctx.preview.defer = true;
     session = { created: true, make };
     await w.create(anchor, where);
+    if (!session?.created) return;
     addEventListener('pointerdown', outside, true);
     draw();
   }
@@ -924,7 +989,7 @@ export function makeBlocks(ctx) {
 
   const figOf = c => c?.kind === 'fig' ? op.figRef(ctx.text.slice(c.start, c.end)) : null;
   ctx.blocks = {
-    get pending() { return !!pendingCreation || !!session?.failed; },
+    get pending() { return !!pendingCreation || !!pendingEdit || !!session?.failed; },
     finish: () => textEditor()?.finish?.(),
     setReadOnly(value) {
       readOnly = value;
@@ -940,7 +1005,11 @@ export function makeBlocks(ctx) {
       select(null);
       Promise.resolve(done).then(() => { if (readOnly) select(null); });
     },
-    select: key => select(key), openStepMenu, get selected() { return selected; }, get editing() { return editing; },
+    selectAfterWrite(key) {
+      if (fresh()) select(key);
+      else want = { select: key };
+    },
+    select(key) { if (session?.leaving) session.selectKey = key; else select(key); }, openStepMenu, get selected() { return selected; }, get editing() { return editing; },
     // ツールバーを作り直す（ほかの機能の印が変わったとき。文字の編集中は書式バーのまま）
     redraw: () => { if (!editing) draw(); },
     // 原稿を書いて、書いたブロックを選ぶ（挿入。r は block-ops の結果）
@@ -978,6 +1047,7 @@ export function makeBlocks(ctx) {
       refresh();
       if (writing) return;
       follow = null; want = null; run = null;
+      if (ctx.qmdBlocks?.writing) return;
       if (!editing) select(null); else draw();
     },
     saved() { draw(); },
@@ -990,7 +1060,7 @@ export function makeBlocks(ctx) {
         await textEditor()?.finish?.();
         if (pendingCreation || session?.created) return false;
       }
-      if (!await commitCreation()) return false;
+      if (!await retryPendingEdit() || !await commitCreation()) return false;
       return session && !session.created ? sync(session) : true;
     },
     caret() {

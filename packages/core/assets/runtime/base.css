@@ -52,7 +52,15 @@ html, body { overscroll-behavior-x: none; }
 .slide.active {display:block} h1,h2,h3,p {margin:0} h2 {font-size:38px; line-height:1.35; margin-bottom:28px; border-bottom:3px solid var(--accent); padding-bottom:14px} h1 {font-size:62px} h3 {font-size:28px; margin:22px 0 12px} p,li {font-size:27px; line-height:1.65} p {margin:14px 0} li {margin:12px 0} ul {padding-left:1.2em} strong {color:var(--accent)}
 .section-slide h1 {position:relative} .chapter-number {position:absolute; left:0; right:0; bottom:100%; margin-bottom:.3em; padding-inline:inherit; font-size:.55em; font-weight:700; line-height:1.2; letter-spacing:.08em; font-variant-numeric:tabular-nums} .chapter-number::before {content:attr(data-chapter)}
 .slide.cover,.slide.section-slide {padding-top:190px} .cover h2 {border:0; font-size:48px; line-height:1.55} .cover p {color:var(--muted)} .section-slide {background:#e9f2f1} .section-slide h1::before {content:''; display:block; width:70px; height:6px; background:var(--accent); margin-bottom:32px}
-iframe {width:100%; height:350px; border:0; display:block; margin:12px 0; pointer-events:none} .columns {display:flex; gap:48px}.column {flex:1; min-width:0} table {border-collapse:collapse; width:auto; max-width:100%; font-size:.85em; margin:24px 0} th,td {padding:15px 8px; border-bottom:1px solid #b9c9cd; text-align:left} th {background:#e9f2f1} a {color:inherit} .citation {font-size:.65em; color:var(--muted)}
+iframe {width:100%; height:350px; border:0; display:block; margin:12px 0; pointer-events:none} .columns {display:flex; gap:48px}.column {flex:1; min-width:0}
+/* 短い表は中央に置く。列の内容が基準幅を超えた分だけ左右の余白を使う。 */
+table {
+  border-collapse:collapse; font-size:.85em; margin:24px auto; max-width:100%;
+  width:auto;
+  width:calc-size(fit-content, max(90%, size));
+  overflow-wrap:anywhere;
+}
+th,td {padding:15px 8px; border-bottom:1px solid #b9c9cd; text-align:left} th {background:#e9f2f1} a {color:inherit} .citation {font-size:.65em; color:var(--muted)}
 .citations {position:absolute; bottom:24px; left:64px; right:90px; font-size:12px; line-height:1.45; color:#53616a; border-top:1px solid #c8d2d4; padding-top:8px}.citations p {font-size:inherit; line-height:inherit; margin:0}.small p,.small {font-size:21px} .page-number {position:absolute; right:30px; bottom:25px; font-size:14px; color:#53616a}
 #toolbar {position:fixed; right:0; top:0; padding:12px; display:flex; gap:6px; z-index:5}
 button {font:inherit; cursor:pointer; border:1px solid #c1cbcf; background:#fff; color:#182b3a; border-radius:6px; padding:10px 14px}
@@ -270,7 +278,12 @@ body{background:var(--paper)}
 #stage .citations{left:var(--content-inset);right:var(--content-inset);bottom:2px;font-size:14px;line-height:1.3;color:var(--muted);border-top:1px solid var(--rule);padding-top:6px}
 #stage .citations p{font-size:inherit;line-height:inherit;margin:0 0 4px}
 #stage .citation{font-size:inherit;color:var(--link, #2167a8)}
-#stage th,#stage td{padding:16px 8px}
+/* 列が多い表ではセル間の余白を減らし、指定幅の表では細い列にも文字が入るようにする。 */
+table { --table-cell-inset:clamp(8px, 4.5%, 48px); }
+table:has(> :is(thead,tbody,tfoot) > tr > :nth-child(4)) { --table-cell-inset:clamp(8px, 1.5%, 18px); }
+table:has(> :is(thead,tbody,tfoot) > tr > :nth-child(6)),
+table[style*="table-layout"] { --table-cell-inset:8px; }
+#stage th,#stage td{padding:16px var(--table-cell-inset)}
 #stage .small,#stage .small p{font-size:16px;line-height:1.5}
 #stage .footnote-small{position:absolute;font-size:17px;line-height:1.4;margin-top:10px}
 #stage .footnote-small p{font-size:inherit;line-height:inherit}

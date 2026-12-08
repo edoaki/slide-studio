@@ -77,9 +77,8 @@ export class Preview {
     }
   }
 
-  async load(version) {
+  async load(version, finishEditing) {
     if (this.destroyed) return;
-    if (this.defer) { this.deferredVersion = version; return; }
     const token = ++this.loadSeq;
     if (this.pending) {
       this.pendingClient?.destroy();
@@ -87,6 +86,12 @@ export class Preview {
       this.pending.remove();
       this.pending = null; this.pendingClient = null;
     }
+    const deferLoad = () => {
+      this.deferredVersion = version;
+      finishEditing?.();
+    };
+    if (this.defer) { deferLoad(); return; }
+    this.deferredVersion = null;
     const f = document.createElement('iframe');
     f.className = this.frame ? 'loading' : '';
     f.title = 'スライド';
@@ -170,6 +175,12 @@ export class Preview {
         const want = [this.index, this.step];
         await client.api.go(want[0], want[1]);
         await this.settleNavigation();
+        // Text editing may have started on the visible frame during this load.
+        // Keep its editing session attached until the input has been committed.
+        if (this.defer && token === this.loadSeq && this.pending === f) {
+          this.pending = null; this.pendingClient = null;
+          deferLoad();
+        }
         if (token !== this.loadSeq || this.pending !== f || this.destroyed) {
           client.destroy();
           unregisterFrameClient(f, client);

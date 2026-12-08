@@ -11,8 +11,20 @@ test('chat modes retain drafts, tabs, roles and explicit names across restart',a
  await store.update_tab('talk',tab.id,{drafts:{deck:'構成を直す','@1':{text:'本文',page_title:'見出し'}},model:'codex:test',effort:'high',ai_roles:{consult:{enabled:true}}});assert.equal(tab.name,'構成を直す');await store.update_tab('talk',tab.id,{name:'自分の名前'});await store.update_tab('talk',tab.id,{drafts:{deck:'別の依頼'}});assert.equal(tab.name,'自分の名前');const restarted=new ChatStore(ws,options);assert.equal(restarted.tab('talk',tab.id).drafts.deck,'別の依頼');assert.deepEqual(restarted.tab('talk',tab.id).ai_roles,{consult:{enabled:true}});
  await assert.rejects(store.update_tab('talk',tab.id,{open:false}),/最後のタブ/);const second=await store.add_tab('talk','slides');await store.update_tab('talk',tab.id,{open:false});assert.equal(second.open,true);
 });
+test('new tabs inherit the last selected model and effort across restart', async t => {
+ const {ws, store, options} = fixture(t);
+ const first = store.state('talk').tabs[0]!;
+ await store.update_tab('talk', first.id, {effort: 'high'});
+ const restarted = new ChatStore(ws, options);
+ const second = await restarted.add_tab('talk', 'slides');
+ assert.equal(second.model, 'codex:test');
+ assert.equal(second.effort, 'high');
+ await restarted.update_tab('talk', second.id, {effort: null});
+ assert.equal((await restarted.add_tab('talk', 'slides')).effort, null);
+ assert.equal(restarted.tab('talk', first.id).effort, 'high');
+});
 test('invalid partial patches leave persisted drafts and model preferences untouched',async t=>{
- const {ws,store}=fixture(t),tab=store.state('talk').tabs[0]!;await store.save('talk');const before=readFileSync(join(ws.state,'chat/talk.json'));await assert.rejects(store.update_tab('talk',tab.id,{drafts:{deck:'must not remain'},model:'codex:test',effort:'bad'}));assert.deepEqual(tab.drafts,{});assert.deepEqual(readFileSync(join(ws.state,'chat/talk.json')),before);assert.equal(ws.prefs().ai_last,undefined);
+ const {ws,store}=fixture(t),tab=store.state('talk').tabs[0]!;await store.save('talk');const before=readFileSync(join(ws.state,'chat/talk.json'));await assert.rejects(store.update_tab('talk',tab.id,{drafts:{deck:'must not remain'},model:'codex:test',effort:'bad'}));assert.deepEqual(tab.drafts,{});assert.deepEqual(readFileSync(join(ws.state,'chat/talk.json')),before);assert.equal(ws.prefs().ai_last_selection,undefined);
 });
 test('interrupted runs are shown as errors and opening a view preserves history',async t=>{
  const {ws,store,options}=fixture(t),data=store.state('talk'),tab=data.tabs[0]!;tab.session='session';data.rounds.push({id:'round',tab:tab.id,state:'run',agents:[{state:'run'}],items:[{key:'deck'}]});await store.save('talk');const restarted=new ChatStore(ws,options);assert.equal(restarted.state('talk').rounds[0]?.state,'error');await restarted.open_view('talk');assert.equal(restarted.tab('talk',tab.id).open,false);assert.equal(restarted.state('talk').rounds.length,1);assert.equal(restarted.state('talk').tabs.filter(t=>t.mode==='slides'&&t.open).length,1);

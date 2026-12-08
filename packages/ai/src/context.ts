@@ -13,6 +13,9 @@ export interface Item {
   key: string; text: string; label: string; page_title?: string;
   step?: {index: number; count: number | null; title: string};
 }
+export function definitionGuidance(source: string) {
+  return `対象の説明で使う専門用語・略語・数式の記号は、聴衆が初出で意味を理解できるか確かめる。単体編集でも ${source} の先行ページと対象ページの表示順（図の step を含む）をたどる。既に同じ意味で説明していれば再定義は不要。説明が必要なら対象内の初出に短い定義を添える。意味を資料から特定できない場合は推測せず確認する。`;
+}
 function pageOf(doc: Doc, key: string) {
   return key.startsWith('@') ? doc.pages.find(p => p.index === Number(key.slice(1))) : doc.pages.find(p => p.id === key);
 }
@@ -68,9 +71,11 @@ export async function prompt(ws: Workspace, deck: string, mode: Mode, items: Ite
     `[発表] ${qmd}（トピック: ${ws.deck_shelf(deck)}, テーマ: ${theme}）`,
     ...(existsSync(ws.memo(deck)) ? [`[下書き] decks/${deck}/memo.md`] : []),
     talk ? '[話し合い] ファイルを変えずに質問・相談に答える。分からないことは推測で埋めない。'
-      : `[指示の数] ${items.length} 件。変えるのは各件の対象の範囲だけ。意図が不明・資料が不足する場合は推測で変えず、その件の ok を false にする。利用者への確認は questions に入れる。`,
+      : `[指示の数] ${items.length} 件。編集開始時の原稿を基準にし、送信前の手直しやページ削除を尊重する。他のページの同時編集はそのまま残し、依頼に影響しない差分は報告も確認もしない。依頼の範囲内で、指示と資料から判断できる箇所は進める。未完了の件は ok を false にする。利用者の回答がなければ決められないことだけ questions で聞く。`,
   ];
-  if (mode === 'slides' && !talk) lines.push('[HTML 編集のルール] 要素の名前・概念説明を除き、各 step に書く本文は基本的にメインメッセージ1文を1ブロックにまとめる。');
+  if (mode === 'slides' && !talk) lines.push(definitionGuidance(qmd),
+    '[HTML 編集のルール] 要素の名前・概念説明を除き、各 step に書く本文は基本的にメインメッセージ1文を1ブロックにまとめる。');
+  lines.push('他の人やAIに渡す指示文・プロンプトなど、文章そのものを求められたら、そのままコピーして使える全文をチャットの回答欄（reply または summary）に返す。ファイル保存を指定されたときだけ別ファイルに書く。スキル名や適用の宣言、文章の検査ログや照合の報告は回答に含めない。');
   lines.push(...prompt_lines(ws, deck));
   for (const attachment of attach) {
     const folder = attachment.kind === 'image' ? ws.asset_root(deck) : ws.deck_dir(deck);

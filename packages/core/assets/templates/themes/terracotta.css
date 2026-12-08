@@ -59,6 +59,7 @@
   --safe-right:32px;
 }
 #stage .slide::before{
+  --layout-boundary:left-band;
   content:'';position:absolute;left:0;right:auto;top:0;bottom:0;
   width:var(--band-width);pointer-events:none;
   background:linear-gradient(to bottom,var(--header) 0 18%,var(--gold) 18% 24%,var(--band-soft) 24% 100%);
@@ -82,7 +83,7 @@
   --safe-left:72px;--safe-right:calc(var(--band-width) + 44px);
   padding-top:236px;
 }
-#stage .section-slide::before{left:auto;right:0;background:linear-gradient(to bottom,var(--accent) 0 18%,var(--gold) 18% 24%,var(--header) 24% 100%)}
+#stage .section-slide::before{--layout-boundary:right-band;left:auto;right:0;background:linear-gradient(to bottom,var(--accent) 0 18%,var(--gold) 18% 24%,var(--header) 24% 100%)}
 #stage .section-slide h1{
   display:block;margin:0;padding:0 var(--text-pad);
   font-size:58px;font-weight:600;line-height:1.4;letter-spacing:.08em;
@@ -126,7 +127,7 @@
   font-variant-numeric:tabular-nums;letter-spacing:.08em;color:var(--muted);
 }
 
-#stage table{font-size:.72em;width:100%;line-height:1.6;margin:0;border-collapse:collapse;border-top:2px solid var(--header);border-bottom:2px solid var(--header)}
+#stage table{font-size:.72em;line-height:1.6;margin-block:0;border-collapse:collapse;border-top:2px solid var(--header);border-bottom:2px solid var(--header)}
 #stage table th{background:color-mix(in srgb,var(--gold) 16%,var(--paper));color:var(--header);font-family:var(--font-head);font-weight:600;border-bottom:1px solid var(--gold)}
 #stage table td{border-bottom:0}
 #toolbar button{background:var(--paper);border:1px solid var(--rule);color:var(--ink)}

@@ -163,8 +163,7 @@ export interface DeckState {
   rendered: RenderedDeck | null;
   rendering: boolean;
   dirty: boolean;
-  force: boolean;
-  themeOnly: boolean;
+  refresh: "theme" | "assets" | null;
   promise: Promise<DeckState> | null;
   chunks: Map<string, ChunkEntry>;
 }
@@ -195,8 +194,7 @@ export function baseState(deck: string): DeckState {
     rendered: null,
     rendering: false,
     dirty: false,
-    force: false,
-    themeOnly: false,
+    refresh: null,
     promise: null,
     chunks: new Map(),
   };

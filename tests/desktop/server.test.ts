@@ -1084,6 +1084,53 @@ for (const target of ['deck', 'first', 'theme']) {
   });
 }
 
+test('chat API applies a queued correction and discards an unwanted follow-up', async t => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prompts: string[] = [];
+  const {host, workspace} = await launch(t, {
+    aiProviders: new FixtureProviders(join(tmpdir(), 'unused-fixture-ai')),
+    aiRunner: async (_id, _ws, options) => {
+      prompts.push(options.prompt);
+      if (prompts.length === 1) {
+        options.signal!.addEventListener('abort', release, {once: true});
+        await gate;
+      }
+      return {final: {reply: '回答しました'}};
+    },
+  });
+  workspace.new_deck('talk', 'topic');
+  const chat = '/api/deck/talk/chat';
+  const {tabs} = (await adminRequest(host, chat)).json as {tabs: {id: string; mode: string}[]};
+  const tab = tabs.find(tab => tab.mode === 'slides')!;
+  const base = sha256(await readFile(workspace.qmd('talk')));
+  const send = async (text: string) => {
+    const reply = await adminRequest(host, `${chat}/tabs/${tab.id}/send`, {
+      method: 'POST', json: {base, talk: true, items: [{key: 'deck', text}]},
+    });
+    assert.equal(reply.status, 200, reply.text);
+    return (reply.json as {id: string}).id;
+  };
+  try {
+    const original = await send('候補を考えて');
+    await t.waitFor(() => assert.equal(prompts.length, 1));
+    const unwanted = await send('不要な追記'), correction = await send('候補は二つにして');
+    for (const [id, action] of [[unwanted, 'discard'], [correction, 'apply']]) {
+      const reply = await adminRequest(host, `${chat}/rounds/${id}/${action}`, {method: 'POST'});
+      assert.equal(reply.status, 200, reply.text);
+    }
+    await t.waitFor(async () => {
+      const {rounds} = (await adminRequest(host, chat)).json as {rounds: {id: string; state: string}[]};
+      assert.deepEqual(rounds.map(r => [r.id, r.state]), [[original, 'cancelled'], [correction, 'done']]);
+    });
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1]!, /候補は二つにして/u);
+  } finally {
+    release();
+    await host.close();
+  }
+});
+
 test('original chat API sends a memo, guards its edits, reviews, and restores the snapshot', async t => {
   let entered!: () => void, release!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });

@@ -4,6 +4,7 @@ import { AIStatus } from '../../packages/ai/src/status.js';
 import { Providers, IDS, type ProviderId } from '../../packages/ai/src/providers.js';
 import { Runtime } from '../../packages/ai/src/runtime.js';
 import { Logins } from '../../packages/ai/src/login.js';
+import type { ReviewImage } from '../../packages/ai/src/review-scope.js';
 import { Workflow, RunConflict, type Check, type Runner } from '../../packages/ai/src/workflow.js';
 import type { Mode } from '../../packages/core/src/ai-roles.js';
 import type { FeatureRequest, FeatureResponse } from '../../packages/contracts/src/server.js';
@@ -23,7 +24,7 @@ export class ChatService {
   private automaticUpdate: Promise<void> | null = null;
   /** Workspace of the latest request; used to send a complete model list with `ai-status`. */
   private current?: Workspace;
-  constructor(private options: {storage: string; broadcast: (event: Record<string, unknown>) => void; saveScript: (ws: Workspace, deck: string, base: string, text: string, signal: AbortSignal) => Promise<void>; providers?: Providers; runner?: Runner; openExternal?: (url: string) => Promise<boolean>; check: (ws: Workspace, deck: string, mode: Mode) => Promise<Check>; reviewContext?: (ws: Workspace, deck: string, mode: Mode) => Promise<unknown>; changed: (ws: Workspace, paths: string[]) => void; runtime?: (providers: Providers, id: ProviderId) => Runtime; idleUpdate?: {delayMs: number; intervalMs: number} | null}) {
+  constructor(private options: {storage: string; broadcast: (event: Record<string, unknown>) => void; saveScript: (ws: Workspace, deck: string, base: string, text: string, signal: AbortSignal) => Promise<void>; providers?: Providers; runner?: Runner; openExternal?: (url: string) => Promise<boolean>; check: (ws: Workspace, deck: string, mode: Mode) => Promise<Check>; reviewContext?: (ws: Workspace, deck: string, mode: Mode) => Promise<ReviewImage[] | null>; changed: (ws: Workspace, paths: string[]) => void; runtime?: (providers: Providers, id: ProviderId) => Runtime; idleUpdate?: {delayMs: number; intervalMs: number} | null}) {
     this.status = new AIStatus(options.providers ?? new Providers(options.storage), options.broadcast);
     for (const id of IDS) this.runtimes.set(id, options.runtime?.(this.status.providers, id) ?? new Runtime(this.status.providers, id));
     this.logins = new Logins(this.status.providers, id => this.runtimes.get(id)!, {openExternal: options.openExternal ?? (async () => false), changed: () => this.refreshStatus()});
@@ -85,7 +86,7 @@ export class ChatService {
     this.stores.delete(ws);
   }
   handle(ws: Workspace, req: FeatureRequest): Promise<FeatureResponse | null> {
-    if (!['/api/ai/status', '/api/ai/favorites', '/api/ai/runtimes'].includes(req.pathname) && !/^\/api\/ai\/[^/]+\/(?:login|runtime)$/u.test(req.pathname) && !/^\/api\/deck\/[^/]+\/chat(?:\/open|\/tabs(?:\/[^/]+(?:\/send)?)?|\/rounds\/[^/]+\/(?:continue|cancel|restore|handoff))?$/u.test(req.pathname)) return Promise.resolve(null);
+    if (!['/api/ai/status', '/api/ai/favorites', '/api/ai/runtimes'].includes(req.pathname) && !/^\/api\/ai\/[^/]+\/(?:login|runtime)$/u.test(req.pathname) && !/^\/api\/deck\/[^/]+\/chat(?:\/open|\/tabs(?:\/[^/]+(?:\/send)?)?|\/rounds\/[^/]+\/(?:continue|cancel|restore|handoff|apply|discard))?$/u.test(req.pathname)) return Promise.resolve(null);
     if (this.closed) return Promise.resolve({status: 503, body: {error: 'アプリを終了しています'}});
     this.current = ws;
     // Provider probes do not own workspace data. They must not hold draft
@@ -133,6 +134,7 @@ export class ChatService {
         if (route[2] === 'rounds') {
           if (route[4] === 'restore' && ['GET', 'HEAD'].includes(req.method)) return {body: workflow.restorePreview(deck, id)};
           if (req.method === 'POST') {
+            if (route[4] === 'apply' || route[4] === 'discard') { await workflow.followup(deck, id, route[4]); return {body: {ok: true}}; }
             if (route[4] === 'cancel') { await workflow.cancel(deck, id); return {body: {ok: true}}; }
             if (route[4] === 'continue') return {body: await workflow.continue(deck, id, body.base)};
             if (route[4] === 'restore') return {body: await workflow.restore(deck, id)};

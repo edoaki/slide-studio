@@ -78,7 +78,7 @@ export const FEATURE_ROUTES: readonly FeatureRoute[] = Object.freeze([
   { name: "chat", methods: ["POST"], pattern: /^\/api\/deck\/[^/]+\/chat\/tabs$/u },
   { name: "chat", methods: ["PATCH"], pattern: /^\/api\/deck\/[^/]+\/chat\/tabs\/[^/]+$/u },
   { name: "chat", methods: ["POST"], pattern: /^\/api\/deck\/[^/]+\/chat\/tabs\/[^/]+\/send$/u },
-  { name: "chat", methods: ["POST"], pattern: /^\/api\/deck\/[^/]+\/chat\/rounds\/[^/]+\/(?:continue|cancel|handoff)$/u },
+  { name: "chat", methods: ["POST"], pattern: /^\/api\/deck\/[^/]+\/chat\/rounds\/[^/]+\/(?:continue|cancel|handoff|apply|discard)$/u },
   { name: "chat", methods: ["GET", "POST"], pattern: /^\/api\/deck\/[^/]+\/chat\/rounds\/[^/]+\/restore$/u },
   { name: "home-manage", methods: ["POST"], pattern: /^\/api\/home\/manage$/u },
 ]);

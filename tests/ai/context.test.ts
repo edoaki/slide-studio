@@ -15,6 +15,7 @@ test('HTML editing guidance reaches whole-deck, page and figure-step requests wh
  assert.ok(readFileSync(join(root,'.agents/skills/slide-studio-slides/SKILL.md'),'utf8').includes(rule));
  for(const item of [{key:'deck',text:'HTML を整理'}, {key:'intro',text:'図を整理'}, {key:'fig:test/chart',text:'このステップを整理',step:0}]){
   const items=cleanItems(ws,'talk','slides',[item]),text=await prompt(ws,'talk','slides',items,[]);
+  assert.match(text,/decks\/talk\/slides\.qmd の先行ページと対象ページの表示順/);
   assert.ok(text.includes(rule));assert.ok(text.includes(item.text));assert.ok(text.includes(`（${item.key}）`));
   if(item.step===0){assert.match(text,/\[step\] 1\//);assert.match(text,/\[図のフォルダー\] topics\/test\/html\/chart/);}
  }

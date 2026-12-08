@@ -104,7 +104,7 @@ test('composition role labels and keyboard reveal each mandatory system prompt',
 for(const failFirst of [false,true])test(`composition agent extra waits for native autosave and retries failure ${failFirst}`,{timeout:60000},async t=>{
  const {ws,page,app}=await setup(t,DOC);await page.getByRole('link',{name:'ホーム',exact:true}).click();await page.getByRole('link',{name:'担当ごとのプロンプトを見る・追加指示を書く'}).click();await page.locator('.agent-extra').waitFor();let fail=failFirst;
  await page.route('**/api/ai/roles/chat/extra',async route=>{await new Promise(r=>setTimeout(r,500));if(fail)await route.fulfill({status:503,json:{error:'save unavailable'}});else await route.continue();});await page.locator('.agent-extra').fill('終了直前の追加指示');const window=await app.browserWindow(page);
- if(failFirst){await window.evaluate(w=>{setTimeout(()=>w.close(),0);});await page.locator('.agent-extra-status').filter({hasText:'save unavailable'}).waitFor();assert.equal(page.isClosed(),false);assert.equal(await page.locator('.agent-extra').inputValue(),'終了直前の追加指示');fail=false;}
+ if(failFirst){await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});});await window.evaluate(w=>{setTimeout(()=>w.close(),0);});await page.locator('.agent-extra-status').filter({hasText:'save unavailable'}).waitFor();assert.equal(page.isClosed(),false);assert.equal(await page.locator('.agent-extra').inputValue(),'終了直前の追加指示');fail=false;}
  const closed=page.waitForEvent('close');await window.evaluate(w=>{setTimeout(()=>w.close(),0);});await closed;
  const {extra}=await import('../../packages/core/src/ai-roles.js');assert.equal(extra(ws,'chat'),'終了直前の追加指示');
 });

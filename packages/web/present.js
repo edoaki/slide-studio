@@ -76,6 +76,8 @@ export function makePresent(ctx) {
     else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing) {
       e.preventDefault(); e.stopImmediatePropagation();
       if (e.type === 'keydown' && !e.repeat) finish();
+    } else if (e.target === session.back && (e.key === 'Enter' || e.key === ' ')) {
+      return;
     } else if (PRESENTATION_KEYS.includes(e.key)) {
       if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
       e.preventDefault(); e.stopImmediatePropagation();
@@ -121,6 +123,10 @@ export function makePresent(ctx) {
       const box = document.createElement('div'); box.className = 'present-screen';
       box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', S.present.title);
       const frame = document.createElement('iframe'); frame.title = S.present.title; frame.allowFullscreen = true;
+      const back = tip(document.createElement('button'), S.present.back, 'F Esc');
+      back.type = 'button'; back.className = 'ibtn present-back'; back.innerHTML = svg('back');
+      back.setAttribute('aria-keyshortcuts', 'F Escape');
+      back.onclick = () => finish();
       const client = new AgentClient({
         frame,
         deck: ctx.deck,
@@ -131,7 +137,7 @@ export function makePresent(ctx) {
         nonce,
       });
       const s = started = {
-        box, frame, client, fullscreen: false, connected: false,
+        box, frame, back, client, fullscreen: false, connected: false,
         abort: new AbortController(), wasInert: ctx.root.inert, unsub: [],
       };
       session = s; ctx.root.inert = true;
@@ -144,7 +150,7 @@ export function makePresent(ctx) {
       client.start();
       registerFrameClient(frame, client);
       frame.src = capabilityUrl(capability.url, { index, step, nonce, mode: 'present', generation });
-      box.append(frame); document.body.append(box);
+      box.append(back, frame); document.body.append(box);
       await client.ready;
       if (session !== s || !alive) return;
       s.connected = true;

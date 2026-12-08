@@ -222,11 +222,11 @@ export async function startStudioHost(options: HostOptions): Promise<StudioHost>
       const variables = theme_variables(css), missing = THEME_VARIABLES.filter(v => !variables.includes(v));
       return {kind: "theme", errors: missing.length ? [{kind: "theme", message: `テーマ themes/${name}.css に必須の変数がありません: ${missing.join(", ")}`}] : [], warnings: []};
     },
-    reviewContext: async (ws, deck, mode) => mode === "memo" ? null : audit.run(ws, deck, output),
+    reviewContext: async (ws, deck, mode) => mode === "memo" ? null : (await audit.run(ws, deck, output)).states,
     changed: (ws, paths) => {
       if (ws !== workspace || closed) return;
       broadcast({type: "files", paths});
-      for (const deck of affectedDecks(ws, paths)) scheduleRender(ws, deck, true, true);
+      renderChangedFiles(ws, paths);
     },
   });
   const insertion = new InsertionService({ pandocPath: options.pandocPath, changed: path => broadcast({ type: "files", paths: [path] }) });
@@ -238,7 +238,7 @@ export async function startStudioHost(options: HostOptions): Promise<StudioHost>
       if (ws !== workspace) return;
       const paths = [`themes/${name}.css`];
       broadcast({ type: "files", paths });
-      for (const deck of affectedDecks(ws, paths)) scheduleRender(ws, deck, true, true);
+      renderChangedFiles(ws, paths);
     },
   });
   const inspectionFeatures = ["theme-shots", "checks", "shots", "export", "download", "home-shots-running"];
@@ -484,15 +484,17 @@ export async function startStudioHost(options: HostOptions): Promise<StudioHost>
   async function renderDeck(
     ws: HostWorkspace,
     deck: string,
-    optionsForRender: { force?: boolean; themeOnly?: boolean; source?: SourceSnapshot } = {},
+    optionsForRender: { refresh?: DeckState["refresh"]; source?: SourceSnapshot } = {},
   ): Promise<DeckState> {
     if (draining) {
       throw new HttpError(503, "サーバーを終了しています");
     }
     const state = stateFor(deck);
     const renderEpoch = epoch;
-    state.force ||= optionsForRender.force === true;
-    state.themeOnly ||= optionsForRender.themeOnly === true;
+    // A queued stylesheet change cannot supersede a figure or other asset change.
+    if (optionsForRender.refresh === "assets" || !state.refresh) {
+      state.refresh = optionsForRender.refresh ?? null;
+    }
     if (state.rendering && state.promise !== null) {
       state.dirty = true;
       return state.promise;
@@ -507,13 +509,11 @@ export async function startStudioHost(options: HostOptions): Promise<StudioHost>
           const source = provided ?? await readSource(ws, deck);
           provided = undefined;
           if (renderEpoch !== epoch) break;
-          const forceRender = state.force;
-          const themeOnly = state.themeOnly;
-          state.force = false;
-          state.themeOnly = false;
+          const refresh = state.refresh;
+          state.refresh = null;
 
           if (
-            !forceRender
+            !refresh
             && state.html !== null
             && state.version === source.version
             && state.error === null
@@ -544,7 +544,8 @@ export async function startStudioHost(options: HostOptions): Promise<StudioHost>
               deck,
               ok: true,
               version: source.version,
-              theme_only: themeOnlyRender(previous, source.text, themeOnly),
+              theme_only: refresh !== "assets" && themeOnlyRender(previous, source.text, refresh === "theme"),
+              assets_changed: refresh === "assets",
               theme: themeName(renderedDoc.doc?.meta?.theme),
               ms: Date.now() - started,
               timing: rendered.timing ?? {},
@@ -594,18 +595,20 @@ export async function startStudioHost(options: HostOptions): Promise<StudioHost>
   function scheduleRender(
     ws: HostWorkspace,
     deck: string,
-    force: boolean,
-    themeOnly: boolean,
+    refresh: DeckState["refresh"],
   ): void {
     if (draining) return;
-    void renderDeck(ws, deck, { force, themeOnly }).catch((error: unknown) => {
+    void renderDeck(ws, deck, { refresh }).catch((error: unknown) => {
       if (error instanceof HttpError && error.status === 503) return;
       console.error(`[legacy] cannot render ${deck}`, error);
     });
   }
 
-  function affectedDecks(ws: HostWorkspace, paths: string[]): Set<string> {
-    const affected = new Set<string>();
+  function renderChangedFiles(ws: HostWorkspace, paths: string[]): void {
+    const affected = new Map<string, DeckState["refresh"]>();
+    const mark = (deck: string, refresh: DeckState["refresh"]) => {
+      if (!affected.get(deck) || refresh === "assets") affected.set(deck, refresh);
+    };
     for (const path of paths) {
       const parts = path.split("/");
       if (parts[0] === ".slide-studio" || !parts[0]) continue;
@@ -613,14 +616,16 @@ export async function startStudioHost(options: HostOptions): Promise<StudioHost>
         const deck = parts[1] as string;
         const rest = parts.slice(2);
         if (rest[0] === "materials" || (rest.length === 1 && ["memo.md", "rehearsals.json"].includes(rest[0]!))) continue;
-        if (states.has(deck) && ws.has_deck(deck)) affected.add(deck);
+        if (states.has(deck)) mark(deck, path === `decks/${deck}/slides.qmd` ? null : "assets");
       } else if (parts[0] === "topics" || parts[0] === "themes") {
         for (const deck of states.keys()) {
-          if (ws.has_deck(deck)) affected.add(deck);
+          mark(deck, parts[0] === "themes" ? "theme" : "assets");
         }
       }
     }
-    return affected;
+    for (const [deck, refresh] of affected) {
+      if (ws.has_deck(deck)) scheduleRender(ws, deck, refresh);
+    }
   }
 
   function flushWatch(ws: HostWorkspace): void {
@@ -633,11 +638,7 @@ export async function startStudioHost(options: HostOptions): Promise<StudioHost>
       relative(resolve(ws.root), path).replaceAll("\\", "/")))].sort();
     if (rels.length === 0) return;
     broadcast({ type: "files", paths: rels });
-    for (const deck of affectedDecks(ws, rels)) {
-      const force = rels.some((rel) => rel !== `decks/${deck}/slides.qmd`);
-      const themeOnly = rels.length > 0 && rels.every((rel) => rel.startsWith("themes/"));
-      scheduleRender(ws, deck, force, themeOnly);
-    }
+    renderChangedFiles(ws, rels);
   }
 
   function startWatch(ws: HostWorkspace): void {
@@ -1021,7 +1022,7 @@ export async function startStudioHost(options: HostOptions): Promise<StudioHost>
       }
       // Legacy always scheduled a render after a save, even when the text was
       // unchanged; this matters after a failed render.
-      scheduleRender(ws, deck, false, false);
+      scheduleRender(ws, deck, null);
       sendJson(response, 200, {
         version,
         ...(rebased ? { text: final } : {}),
@@ -1246,7 +1247,7 @@ export async function startStudioHost(options: HostOptions): Promise<StudioHost>
       }
       try {
         const result = history.style(ws as Workspace, deck, body);
-        scheduleRender(ws, deck, true, false);
+        scheduleRender(ws, deck, "assets");
         sendJson(response, 200, result);
       } catch (error) {
         if (error instanceof history.Conflict) {

@@ -34,7 +34,7 @@
 /* ノートの背表紙風：縫い目と縁取り。幅は表紙 > 章扉 > 本文 */
 #stage .slide.cover{--page-decoration:var(--cover-main);--band-trim:var(--cover-sub)}
 #stage .slide.section-slide{--page-decoration:var(--section-main);--band-trim:var(--section-sub)}
-#stage .slide::before{content:'';position:absolute;left:0;top:0;bottom:0;width:18px;pointer-events:none;border:0;background:
+#stage .slide::before{--layout-boundary:left-band;content:'';position:absolute;left:0;top:0;bottom:0;width:18px;pointer-events:none;border:0;background:
   repeating-linear-gradient(to bottom,var(--band-trim) 0 5px,transparent 5px 11px) right 5px top/1px 100% no-repeat,
   linear-gradient(to right,color-mix(in srgb,var(--page-decoration) 78%,var(--ink)),var(--page-decoration) 30%,var(--page-decoration) 78%,color-mix(in srgb,var(--page-decoration) 78%,var(--ink)));box-shadow:2px 0 0 color-mix(in srgb,var(--band-trim) 60%,var(--paper))}
 /* ## の本文スライドは縫い目のない単色の帯 */
@@ -68,7 +68,7 @@
 #stage .section-slide h1::after{content:'';position:absolute;left:var(--text-pad);right:0;bottom:0;height:4px;border-top:3px solid var(--section-main);border-bottom:1px solid var(--section-main)}
 
 /* 表：見出しの下に二重線、行はノートの点線 */
-#stage table{font-size:.72em;width:100%;line-height:1.6;margin:0;border-collapse:collapse}
+#stage table{font-size:.72em;line-height:1.6;margin-block:0;border-collapse:collapse}
 #stage table th{background:none;color:var(--header);font-weight:650;border-bottom:3px double var(--accent)}
 #stage table td{border-bottom:1px dashed color-mix(in srgb,var(--rule) 70%,var(--muted))}
 

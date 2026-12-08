@@ -6,7 +6,7 @@ export function createFrameText(win, doc, {getSourceVersion,sendEvent}) {
   const engine=installTextEditing({
     colorClasses:['accent','good','warn','highlight'],
     input:html=>emit('input',html),selection:()=>emit('selection'),link:()=>emit('link'),
-    finished:(html,options={})=>emit('finished',html,{created:!!options.created}),
+    finished:(html,options={})=>emit('finished',html,options),
     keydown:()=>false,select:()=>{},edit:()=>{},
     cell:at=>{const info=cells?.[at.r]?.[at.c];if(!info?.direct)return null;emit('cell',null,{cell:at});return info.html;},
   });

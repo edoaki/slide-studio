@@ -64,9 +64,16 @@ function run(argv) {
     var id = unwrap($.NSUUID.UUID.UUIDString).replace(/-/g, '').toLowerCase();
     requestPath = dir + '/' + id + '.req.json';
     var responsePath = dir + '/' + id + '.res.json', runPath = dir + '/' + id + '.run';
-    var json = JSON.stringify(body);
-    if (json.length > 1024 * 1024) throw Error('依頼が大きすぎます');
-    if (!$(json).writeToFileAtomicallyEncodingError($(requestPath), true, $.NSUTF8StringEncoding, null)) throw Error('依頼を書き込めません');
+    var data = $(JSON.stringify(body)).dataUsingEncoding($.NSUTF8StringEncoding);
+    if (Number(data.length) > 1024 * 1024) throw Error('依頼が大きすぎます');
+    // Foundation's atomic write can need a temporary directory outside the sandbox's writable paths.
+    // Stage beside the request, then publish the complete file for the host to pick up.
+    var staged = $(dir + '/' + id + '.tmp');
+    if (!data.writeToFileOptionsError(staged, $.NSDataWritingWithoutOverwriting, null)) throw Error('依頼を書き込めません');
+    if (!fm.moveItemAtPathToPathError(staged, $(requestPath), null)) {
+      fm.removeItemAtPathError(staged, null);
+      throw Error('依頼を書き込めません');
+    }
     var started = Date.now(), accepted = false;
     while (!fm.fileExistsAtPath($(responsePath))) {
       if (fm.fileExistsAtPath($(runPath))) accepted = true;
@@ -84,7 +91,9 @@ function run(argv) {
     $.exit(response.errors ? 1 : 0);
   } catch (error) {
     if (requestPath) fm.removeItemAtPathError($(requestPath), null);
-    if (typeof runPath === 'string' && fm.fileExistsAtPath($(runPath))) $('').writeToFileAtomicallyEncodingError($(dir + '/' + id + '.cancel'), true, $.NSUTF8StringEncoding, null);
+    if (typeof runPath === 'string' && fm.fileExistsAtPath($(runPath))) {
+      $.NSData.data.writeToFileOptionsError($(dir + '/' + id + '.cancel'), $.NSDataWritingWithoutOverwriting, null);
+    }
     print(error.message || String(error), true); $.exit(1);
   }
 }

@@ -14,7 +14,7 @@ import { tip } from './tip.js';
 const roleError = message => String(message || '').replace(/^\[([a-z_]+)\] /, (_, role) => `${S.agents.names[role] || role}：`);
 const toast = message => showToast(roleError(message));
 const T = S.ai;
-const ACTIVE = new Set(['run', 'check', 'review']);
+const ACTIVE = new Set(['queued', 'run', 'check', 'review']);
 const DRAFT_DELAY = 400;
 const TARGET_KEYS = { Digit1: 'fig', Digit2: 'page', Digit3: 'deck' }; // ⌥1 図・⌥2 ページ・⌥3 発表全体
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|avif)$/i;
@@ -27,6 +27,7 @@ export function makeChat(ctx) {
   const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(`slide-studio.chat.${deck}.${k}`)); localStorage.setItem(`slide-studio.chat.${deck}.${k}`, JSON.stringify(v)); } catch { return null; } return null; };
   let alive = true, st = null, ai = null, histOpen = false, sending = false, shownKey = null, dialog = null, settingSaves = 0;
   let submission = null; // HTTP の応答前も、送ろうとしている内容を会話欄に表示する
+  const applying = new Set(); // サーバーの状態が届く前に、押した追記を会話に表示する
   const submitting = t => !!t && submission?.tab === t.id;
   const pending = {}; // タブごとの、まだ送っていない添付（送信のときに保存する）
   let mode = 'slides'; // slides / memo / theme は別のタブ・会話
@@ -52,6 +53,7 @@ export function makeChat(ctx) {
       <div class="chat-log"><div class="chat-log-in" aria-live="polite"></div></div>
       <div class="chat-drafts"></div>
       <div class="chat-compose">
+        <div class="chat-followups"></div>
         <div class="chat-notice"></div>
         <div class="chat-target"></div>
         <div class="chat-field">
@@ -263,6 +265,7 @@ export function makeChat(ctx) {
     const local = new Map(allTabs().map(t => [t.id, t.drafts]));
     for (const t of s.tabs) if (local.has(t.id)) t.drafts = local.get(t.id);
     st = s;
+    for (const id of applying) if (!s.rounds.some(r => r.id === id && r.state === 'queued')) applying.delete(id);
     if (opening) {
       for (const m of Object.keys(tabIds)) {
         tabIds[m] = allTabs().find(t => modeOf(t) === m && t.open && !busy(t.id) && fresh(t))?.id || null;
@@ -450,7 +453,7 @@ export function makeChat(ctx) {
   }
   async function send() {
     const t = tab();
-    if (!t || settingSaves || sending || busy(t.id) || !draftsOf(t).length || !aiOf(t).ok) return;
+    if (!t || settingSaves || sending || !draftsOf(t).length || !aiOf(t).ok) return;
     const sendMode = modeOf(t), talk = talkOf(t);
     submission = { tab: t.id, rounds: new Set(roundsOf(t.id).map(r => r.id)),
       items: draftsOf(t).map(([key, text]) => ({ key, label: labelOf(key), text: text.trim(),
@@ -570,9 +573,9 @@ export function makeChat(ctx) {
     if (!await ctx.flush()) { toast(T.saveFirst); return; }
     let plan;
     try { plan = await api(`${base}/rounds/${r.id}/restore`); } catch (e) { toast(e.message); return; }
-    const warn = (title, names) => names.length ? `<div class="chat-box warn"><strong>${esc(title)}</strong>${fileList(names)}</div>` : '';
-    const body = fileList(plan.files) + warn(T.restoreLater, plan.later)
-      + warn(T.restoreShared(plan.shared.tabs), plan.shared.files) + warn(T.restoreKept, plan.kept);
+    const group = (title, names, warning) => names.length ? `<div class="chat-box${warning ? ' warn' : ''}"><strong>${esc(title)}</strong>${fileList(names)}</div>` : '';
+    const body = fileList(plan.files) + group(T.restoreLater, plan.later, true)
+      + group(T.restoreShared(plan.shared.tabs), plan.shared.files, true) + group(T.restoreKept, plan.kept, false);
     if (!await confirmDialog(T.restore, body, T.restore)) return;
     try {
       const res = await api(`${base}/rounds/${r.id}/restore`, { method: 'POST' });
@@ -598,18 +601,31 @@ export function makeChat(ctx) {
     if (!t.open) patchTab(t, { open: true });
     selectTab(t.id); saveDrafts(t); toast(T.retryAdded);
   }
-  // 上限まで直させても残った確認役の指摘を、未送信の指示に加える。指摘の場所は文なので、スライドは発表全体への指示にする
+  // 再依頼でも、確認役が指摘を結び付けた元の対象を保つ。
   function retryReview(r) {
     const t = allTabs().find(x => x.id === r.tab); if (!t) return;
-    const key = r.mode === 'memo' ? 'memo' : r.mode === 'theme' ? 'theme' : 'deck';
-    const text = T.retryReviewText(reviewLeft(r).map(i => `${i.target}：${i.message}${i.suggestion ? `（${i.suggestion}）` : ''}`));
+    const fallback = r.items?.length === 1 ? r.items[0].key : r.mode === 'slides' ? 'deck' : r.mode;
+    const groups = Map.groupBy(reviewLeft(r), i => i.affected_key || fallback);
     t.drafts = { ...t.drafts };
-    const before = t.drafts[key], old = draftText(before);
-    t.drafts[key] = draftValue(key, old.trim() ? `${old}\n${text}` : text, before);
+    for (const [key, issues] of groups) {
+      const text = T.retryReviewText(issues.map(i => `${i.target}：${i.message}${i.suggestion ? `（${i.suggestion}）` : ''}`));
+      const before = t.drafts[key], old = draftText(before);
+      t.drafts[key] = draftValue(key, old.trim() ? `${old}\n${text}` : text, before ?? r.items?.find(i => i.key === key));
+    }
     if (!t.open) patchTab(t, { open: true });
     selectTab(t.id); saveDrafts(t); toast(T.retryReviewAdded);
   }
 
+  // 古い履歴に混じった推敲ツールの実行記録も、表示・コピーの両方から除く。
+  const replyText = text => (text || '').replace(/^[ \t]*`?yomiyasu-check: executed via=verify run=[^\n]*\n?/gm, '');
+  function replyActions(r, index) {
+    return `<div class="chat-message-actions"><button class="ibtn" data-act="copy-reply" data-round="${r.id}" ${index === undefined ? '' : `data-item="${index}"`} aria-label="${T.copyReply}" data-tip="${T.copyReply}">${svg('copy')}</button></div>`;
+  }
+  function summaryHtml(r, markdown) {
+    const text = replyText(r.summary);
+    if (!text) return '';
+    return (markdown ? `<div class="chat-reply">${mdLite(text)}</div>` : `<p class="chat-summary">${esc(text)}</p>`) + replyActions(r);
+  }
   const sentActions = (r, i) => `<span class="chat-message-actions">
     <button class="ibtn" data-act="copy-message" data-round="${r.id}" data-item="${i}" aria-label="${T.copyMessage}" data-tip="${T.copyMessage}">${svg('copy')}</button>
     <button class="ibtn" data-act="edit-message" data-round="${r.id}" data-item="${i}" aria-label="${T.editMessage}" data-tip="${T.editMessage}" ${busy(r.tab) || sending ? 'disabled' : ''}>${svg('pencil')}</button></span>`;
@@ -648,7 +664,11 @@ export function makeChat(ctx) {
     const f = r.fixes || [], x = f[f.length - 1]; return x ? `<p class="chat-note">${esc(T.fixing(x.errors, f.length, x.limit))}</p>` : '';
   };
   // 上限まで直させても残った確認役の指摘（最後の確認）
-  const lastReview = r => (r.agents || []).find(a => a.id === r.final_review) || [...(r.agents || [])].reverse().find(a => !a.parent && a.role === 'review');
+  const lastReview = r => {
+    if (r.fix_stop && r.state === 'fail') return r.agents?.find(a => a.id === r.final_review);
+    const last = (r.agents || []).findLast(a => a.parent || a.role === 'review');
+    return last?.role === 'review' ? last : null;
+  };
   const reviewLeft = r => r.state === 'fail' && !r.restored && lastReview(r)?.state === 'needs_fix' ? lastReview(r).issues.filter(i => !i.message.startsWith(T.decisionMarker)) : [];
   // 送信の前からあった検査のエラー（old）は直させず、要修正にもしない
   const newErrors = r => (r.check?.errors || []).filter(x => !x.old);
@@ -691,13 +711,23 @@ export function makeChat(ctx) {
     return cards + submit;
   }
   // 編集担当から相談役への質問と答え
-  const consultHtml = a => `<div class="chat-box agent-result${a.state === 'error' || a.state === 'cancelled' ? ' warn' : ''}"><strong>${esc(S.agents.names.consult)} · ${esc(a.state === 'complete' ? S.agents.states.consulted : S.agents.states[a.state] || a.state)}</strong>
+  const consultHtml = a => `<div class="chat-box agent-result${a.state === 'error' ? ' bad' : ''}"><strong>${esc(S.agents.names.consult)} · ${esc(a.state === 'complete' ? S.agents.states.consulted : S.agents.states[a.state] || a.state)}</strong>
     <p><b>${S.agents.states.question}</b>：${esc(a.question || '')}</p>${a.error ? `<p>${esc(roleError(a.error))}</p>` : a.summary ? `<p><b>${S.agents.states.answer}</b>：${esc(a.summary)}</p>` : ''}</div>`;
   function reviewsHtml(r) {
     const current = lastReview(r), rows = (r.agents || []).filter(a => !a.parent && a.role !== 'review');
     // 確認結果は現在の要修正・エラーだけを表示する。問題なし・古い結果は履歴に残すだけ。
-    if (current && ['needs_fix', 'error'].includes(current.state)) rows.push(current);
-    return (r.session_reset ? `<p class="chat-note">${S.agents.sessionReset}</p>` : '') + rows.map(a => a.role === 'consult' ? consultHtml(a) : `<div class="chat-box agent-result ${a.issues?.some(i => i.message.startsWith(T.decisionMarker)) ? 'decision-needed' : a.state === 'complete' ? 'confirmed' : 'warn'}"><strong>${esc(S.agents.names[a.role])} · ${esc(a.issues?.some(i => i.message.startsWith(T.decisionMarker)) ? T.decisionTitle : a.state === 'complete' && a.role === 'html' ? S.agents.implemented : S.agents.states[a.state] || a.state)}</strong><p>${esc(a.error ? roleError(a.error) : a.summary)}</p>${(a.issues || []).map(i => `<p>${esc(i.target)}：${esc(i.message)} ${esc(i.suggestion)}</p>`).join('')}</div>`).join('');
+    if (current && !r.restored && ['needs_fix', 'error'].includes(current.state)) rows.push(current);
+    const cards = rows.map(a => {
+      if (a.role === 'consult') return consultHtml(a);
+      const issues = a.issues || [];
+      const decision = i => i.message.startsWith(T.decisionMarker);
+      const onlyDecisions = issues.length > 0 && issues.every(decision);
+      const style = onlyDecisions ? 'decision-needed' : a.state === 'error' ? 'bad' : a.state === 'complete' ? 'confirmed' : '';
+      const title = onlyDecisions ? T.decisionTitle : a.state === 'complete' && a.role === 'html' ? S.agents.implemented : S.agents.states[a.state] || a.state;
+      const details = issues.map(i => `<p${!onlyDecisions && decision(i) ? ' class="decision-needed"' : ''}>${esc(i.target)}：${esc(i.message)} ${esc(i.suggestion)}</p>`).join('');
+      return `<div class="chat-box agent-result ${style}"><strong>${esc(S.agents.names[a.role])} · ${esc(title)}</strong><p>${esc(a.error ? roleError(a.error) : a.summary)}</p>${details}</div>`;
+    });
+    return (r.session_reset ? `<p class="chat-note">${S.agents.sessionReset}</p>` : '') + cards.join('');
   }
   // 下書き・テーマ：自分の発言 → AI の返事。テーマは最後にテーマの検査だけを表示
   function memoRoundHtml(r, model) {
@@ -706,7 +736,8 @@ export function makeChat(ctx) {
       <div class="chat-said">${esc(r.items[0]?.text || '')}</div>${sentActions(r, 0)}
       ${r.attach?.length ? `<div class="chat-attach sent">${r.attach.map(a => attachChip(a, false)).join('')}</div>` : ''}</div>`;
     let ai;
-    if (r.state === 'check') {
+    if (r.state === 'queued') ai = applyingStatus();
+    else if (r.state === 'check') {
       ai = `<div class="chat-run"><span class="spinner"></span>${T.checking}</div>`;
     } else if (ACTIVE.has(r.state)) {
       ai = `${r.state === 'run' ? fixingHtml(r) : ''}${workHtml(r, true)}<div class="chat-run"><span class="spinner"></span>${esc(r.state === 'review' ? S.agents.reviewing : T.memoWorking)}</div>
@@ -714,13 +745,12 @@ export function makeChat(ctx) {
     } else {
       const parts = [reviewsHtml(r), continueButton(r)];
       parts.push(workHtml(r, false));
-      if (r.summary) parts.push(`<div class="chat-reply">${mdLite(r.summary)}</div>`);
+      parts.push(summaryHtml(r, true));
       if (r.handoff) parts.push(handoffHtml(r));
       if (r.error && r.state !== 'cancelled') parts.push(`<div class="chat-box bad"><strong>${T.failed}</strong><span>${esc(roleError(r.error))}</span></div>`);
       const changed = changedOf(r);
       parts.push(filesRow(r, changed ? words('Changed') : words('Unchanged'), changed));
       if (r.memo_diff) parts.push(`<details class="chat-diff"><summary data-tip="${esc(T.memoDiffTip)}">${T.memoDiff}</summary><pre>${diffHtml(r.memo_diff)}</pre></details>`);
-      if (r.stray?.length) parts.push(`<div class="chat-box warn"><strong>${words('Stray')}</strong>${fileList(r.stray)}</div>`);
       parts.push(fixesHtml(r), reviewFixesHtml(r));
       if (r.check && changed) parts.push(`<div class="chat-box ${newErrors(r).length ? 'bad' : 'chat-ok'}">${newErrors(r).length ? esc(newErrors(r).map(x => x.text).join('\n')) : T.checkOk}</div>`);
       if (!r.restored) parts.push(`<div class="chat-acts">${retryReviewButton(r)}</div>`);
@@ -736,12 +766,12 @@ export function makeChat(ctx) {
     if (!h.round) {
       // 必ずユーザーがボタンで選ぶまで待つ
       const [title, tipText] = h.blocked ? [T.handoffBlocked, T.handoffForce] : h.error ? [T.handoffFail, T.handoffRetry] : [T.handoffPending, T.handoffStart];
-      return `<div class="chat-box ${h.blocked || h.error ? 'warn' : 'chat-handoff'}"><strong>${title}</strong>${h.error ? `<span>${esc(h.error)}</span>` : ''}<p>${esc(h.text)}</p>
+      return `<div class="chat-box ${h.error ? 'bad' : h.blocked ? 'warn' : 'chat-handoff'}"><strong>${title}</strong>${h.error ? `<span>${esc(h.error)}</span>` : ''}<p>${esc(h.text)}</p>
         <button class="btn sm ghost" data-act="handoff-start" data-round="${r.id}" data-tip="${esc(tipText)}">${svg('presentation')}${T.handoffCreate}</button>
         <button class="btn sm ghost" data-act="handoff-defer" data-round="${r.id}">${T.handoffContinue}</button></div>`;
     }
     const go = h.tab && !h.error ? `<button class="btn sm ghost" data-act="handoff" data-tab="${esc(h.tab)}" data-tip="${esc(T.handoffGo)}" aria-label="${esc(T.handoffGo)}">${svg('presentation')}</button>` : '';
-    return `<div class="chat-box ${h.error ? 'bad' : 'chat-handoff'}"><strong>${h.error ? T.handoffFail : T.handoffStarted}</strong>
+    return `<div class="chat-box ${h.error ? 'bad' : h.blocked ? 'warn' : 'chat-handoff'}"><strong>${h.error ? T.handoffFail : T.handoffStarted}</strong>
       ${h.error ? `<span>${esc(h.error)}</span>` : ''}<p>${esc(h.text)}</p>${go}</div>`;
   }
   const diffHtml = text => text.split('\n').map(l => `<span class="${l.startsWith('@@') ? 'hunk' : l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : ''}">${esc(l)}</span>`).join('\n');
@@ -759,11 +789,12 @@ export function makeChat(ctx) {
         <div><button class="btn sm ghost" data-act="cancel" data-round="${r.id}" ${r.stopping ? 'disabled' : ''}>${svg('stop')}${r.stopping ? T.stopping : T.stop}</button></div>`;
     const parts = [continueButton(r)];
     parts.push(workHtml(r, false));
-    if (r.summary) parts.push(`<div class="chat-reply">${mdLite(r.summary)}</div>`);
+    parts.push(summaryHtml(r, true));
     if (r.error && r.state !== 'cancelled') parts.push(`<div class="chat-box bad"><strong>${T.failed}</strong><span>${esc(roleError(r.error))}</span></div>`);
     parts.push(questionsHtml(r));
     return parts.join('');
   }
+  const applyingStatus = () => `<div class="chat-run" role="status"><span class="spinner" aria-hidden="true"></span>${T.applying}</div>`;
   function roundHtml(r) {
     const model = r.model_name ? `<span class="chat-sent-model">${esc(r.model_name)}${r.effort ? ` · ${esc(T.effortChar[r.effort] || r.effort)}` : ''}</span>` : '';
     if (['memo', 'theme'].includes(r.mode)) return memoRoundHtml(r, model);
@@ -771,7 +802,8 @@ export function makeChat(ctx) {
       ${r.items.map((it, i) => `<div class="chat-item">${chip(it.key, it.label)}<span>${esc(it.text)}</span></div>${sentActions(r, i)}`).join('')}
       ${r.attach?.length ? `<div class="chat-attach sent">${r.attach.map(a => attachChip(a, false)).join('')}</div>` : ''}</div>`;
     let ai;
-    if (r.talk) ai = talkHtml(r);
+    if (r.state === 'queued') ai = applyingStatus();
+    else if (r.talk) ai = talkHtml(r);
     else if (r.state === 'run' || r.state === 'review') {
       ai = `${r.state === 'run' ? fixingHtml(r) : ''}${workHtml(r, true)}<div class="chat-run"><span class="spinner"></span>${esc(r.state === 'review' ? S.agents.reviewing : T.working(r.items.length))}</div>
         <div><button class="btn sm ghost" data-act="cancel" data-round="${r.id}" ${r.stopping ? 'disabled' : ''}>${svg('stop')}${r.stopping ? T.stopping : T.stop}</button></div>`;
@@ -780,15 +812,15 @@ export function makeChat(ctx) {
     } else {
       const parts = [reviewsHtml(r), continueButton(r)];
       parts.push(workHtml(r, false));
-      if (r.summary) parts.push(`<p class="chat-summary">${esc(r.summary)}</p>`);
+      parts.push(summaryHtml(r, false));
       if (r.error && r.state !== 'cancelled') parts.push(`<div class="chat-box bad"><strong>${T.failed}</strong><span>${esc(roleError(r.error))}</span></div>`);
       if (r.results?.length) {
         const mark = (x, i) => x.ok ? ['ok', T.resultOk, '<path d="M20 6 9 17l-5-5"/>']
           : r.questions?.some(q => q.item === i + 1) ? ['ask', T.resultAsk, '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7M12 17h.01"/>']
           : ['ng', T.resultNg, '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/>'];
-        parts.push(`<div class="chat-results">${r.results.map((x, i) => { const [cls, label, path] = mark(x, i); return `<div class="chat-item">${chip(x.key, x.label)}
-          <svg class="i ${cls}" viewBox="0 0 24 24" role="img" aria-label="${label}">${path}</svg>
-          <span>${esc(x.text)}</span></div>`; }).join('')}</div>`);
+        parts.push(`<div class="chat-results">${r.results.map((x, i) => { const [cls, label, path] = mark(x, i); return `<div class="chat-item"><div class="chat-item-meta">${chip(x.key, x.label)}
+          <svg class="i ${cls}" viewBox="0 0 24 24" role="img" aria-label="${label}">${path}</svg></div>
+          <span>${esc(replyText(x.text))}</span></div>${replyText(x.text) ? replyActions(r, i) : ''}`; }).join('')}</div>`);
       }
       const changed = changedOf(r);
       parts.push(filesRow(r, filesText(r.files), changed));
@@ -798,11 +830,9 @@ export function makeChat(ctx) {
       const c = changed ? r.check : null, errs = c ? newErrors(r) : [], old = (c?.errors || []).filter(x => x.old);
       const errorList = list => `${list.slice(0, 8).map(x => `<div class="chat-item">${chip(x.key, x.label)}<span>${esc(x.text)}</span></div>`).join('')}
           ${list.length > 8 ? `<span>${T.more(list.length - 8)}</span>` : ''}`;
-      if (c && !errs.length) parts.push(`<div class="chat-ok">${svg('check')}${c.warnings.length ? T.checkWarn(c.warnings) : T.checkOk}</div>`);
+      if (c && !c.errors.length) parts.push(`<div class="chat-ok">${svg('check')}${T.checkOk}</div>`);
       if (errs.length) parts.push(`<div class="chat-box bad"><strong>${svg('alert')}${T.checkFail(errs.length)}</strong>${errorList(errs)}</div>`);
-      if (old.length) parts.push(`<details class="chat-box warn"><summary>${T.checkOld(old.length)}</summary>${errorList(old)}</details>`);
-      const outside = r.restored?.outside || r.files?.outside || [];
-      if (outside.length) parts.push(`<div class="chat-box warn"><strong>${T.outside}</strong>${fileList(outside)}</div>`);
+      if (old.length) parts.push(`<details class="chat-box"><summary>${T.checkOld(old.length)}</summary>${errorList(old)}</details>`);
       const acts = [];
       if (r.state === 'fail' && errs.length && !r.restored) acts.push(`<button class="btn sm" data-act="retry" data-round="${r.id}">${T.retry}</button>`);
       acts.push(retryReviewButton(r));
@@ -858,29 +888,69 @@ export function makeChat(ctx) {
     }
   }
 
+  const log = $('.chat-log'), logBody = $('.chat-log-in');
+  let logTab, logHtml, logDeferred = false, logPointer = null;
+  const logEvents = new AbortController();
+  const logListener = { signal: logEvents.signal };
+  logBody.addEventListener('pointerdown', e => {
+    if (e.isPrimary && e.button === 0) logPointer = e.pointerId;
+  }, logListener);
+  function selectingLog() {
+    const selection = document.getSelection();
+    return logPointer !== null || (selection && !selection.isCollapsed && logBody.contains(selection.anchorNode));
+  }
+  function resumeLog() {
+    if (logDeferred && !selectingLog()) renderLog();
+  }
+  function endLogDrag(e) {
+    if (logPointer !== e.pointerId) return;
+    logPointer = null;
+    resumeLog();
+  }
+  window.addEventListener('pointerup', endLogDrag, logListener);
+  window.addEventListener('pointercancel', endLogDrag, logListener);
+  window.addEventListener('blur', () => { logPointer = null; resumeLog(); }, logListener);
+  document.addEventListener('selectionchange', resumeLog, logListener);
+
   function renderLog() {
     const t = tab();
-    const rounds = t ? roundsOf(t.id) : [];
-    const box = $('.chat-log-in');
-    // 途中経過を開いていたら、作り直しても開いたままにする
-    const opened = [...box.querySelectorAll('.chat-round details[open]')].map(d => [d.closest('.chat-round').dataset.round, d.dataset.key]);
+    const all = t ? roundsOf(t.id) : [];
+    const inComposer = r => r.state === 'queued' && !applying.has(r.id) && !r.resumed_from;
+    const rounds = all.filter(r => !inComposer(r));
+    $('.chat-followups').innerHTML = all.filter(inComposer).map(r => `<div class="chat-followup">
+      <span>${r.items.map(it => esc(it.text)).join('<br>')}</span>
+      <button class="btn sm ghost" data-act="apply" data-round="${r.id}">${T.applyNow}</button>
+      <button class="ibtn" data-act="discard" data-round="${r.id}" aria-label="${T.discardFollowup}" title="${T.discardFollowup}">${svg('trash')}</button></div>`).join('');
     const intro = plain() ? plainText('Intro') : T.intro;
-    const waiting = submitting(t) && !rounds.some(r => !submission.rounds.has(r.id));
+    const waiting = submitting(t) && !all.some(r => !submission.rounds.has(r.id));
     const pendingHtml = waiting ? `<div class="chat-round chat-pending"><div class="chat-sent">
       <div class="chat-run" role="status"><span class="spinner" aria-hidden="true"></span>${T.sending}</div>
       ${submission.items.map(it => `<div class="chat-item">${plain() ? '' : chip(it.key, it.label)}<span>${esc(it.text)}</span></div>`).join('')}
       <div class="chat-attach sent">${submission.attach.map(a => attachChip(a, false)).join('')}${submission.pending.map(p => pendingChip(p, false)).join('')}</div>
       </div></div>` : '';
-    box.innerHTML = rounds.length || waiting ? rounds.map(roundHtml).join('') + pendingHtml : `<div class="chat-intro">${svg('chat')}${intro.map(x => `<p>${esc(x)}</p>`).join('')}${startersHtml()}</div>`;
-    opened.forEach(([id, key]) => { const d = box.querySelector(`.chat-round[data-round="${id}"] details${key ? `[data-key="${key}"]` : ':not([data-key])'}`); if (d) d.open = true; });
+    const html = rounds.length || waiting ? rounds.map(roundHtml).join('') + pendingHtml : `<div class="chat-intro">${svg('chat')}${intro.map(x => `<p>${esc(x)}</p>`).join('')}${startersHtml()}</div>`;
+    const sameTab = logTab === t?.id;
+    logDeferred = false;
+    if (sameTab && html === logHtml) return;
+    if (sameTab && selectingLog()) {
+      logDeferred = true;
+      return;
+    }
+    const follow = !sameTab || log.scrollHeight - log.clientHeight - log.scrollTop <= 1;
+    const opened = [...logBody.querySelectorAll('.chat-round details[open]')].map(d => [d.closest('.chat-round').dataset.round, d.dataset.key]);
+    logBody.innerHTML = html;
+    logTab = t?.id;
+    logHtml = html;
+    opened.forEach(([id, key]) => { const d = logBody.querySelector(`.chat-round[data-round="${id}"] details${key ? `[data-key="${key}"]` : ':not([data-key])'}`); if (d) d.open = true; });
+    if (follow) log.scrollTop = log.scrollHeight;
   }
   function renderDrafts() {
     const t = tab(), list = submitting(t) ? [] : draftsOf(t), cur = curKey();
     // 未送信の指示が無いときは何も出さない（仕組みはチャットの説明に書く）
     $('.chat-drafts').innerHTML = !list.length ? '' : `<div class="chat-dhead"><span data-tip="${T.draftsTip}">${T.drafts(list.length)}</span><button class="btn sm ghost" data-act="clear">${T.clearDrafts}</button></div>
       ${list.length ? `<div class="chat-dlist">${list.map(([key, text]) => `<div class="chat-draft${key === cur ? ' on' : ''}">
-        <button class="pick" data-act="draft" data-key="${esc(key)}" data-tip="${esc(T.openDraft(labelOf(key)))}" aria-label="${esc(T.openDraft(labelOf(key)))}"><span class="chat-chip${chipCls(key)}">${esc(shortOf(key))}</span>
-          <span class="text">${esc(text)}</span>${key === cur ? `<span class="typing">${T.typing}</span>` : ''}</button>
+        <button class="pick" data-act="draft" data-key="${esc(key)}" data-tip="${esc(T.openDraft(labelOf(key)))}" aria-label="${esc(T.openDraft(labelOf(key)))}"><span class="chat-item-meta"><span class="chat-chip${chipCls(key)}">${esc(shortOf(key))}</span>
+          ${key === cur ? `<span class="typing">${T.typing}</span>` : ''}</span><span class="text">${esc(text)}</span></button>
         <button class="x" data-act="rm" data-key="${esc(key)}" aria-label="${T.removeDraft}" title="${T.removeDraft}">${svg('x')}</button></div>`).join('')}</div>`
         : ''}`;
   }
@@ -941,13 +1011,13 @@ export function makeChat(ctx) {
     renderContext(t);
     const n = draftsOf(t).length, running = t && busy(t.id);
     const b = $('.chat-send');
-    const working = submitting(t) || !!running;
+    const working = submitting(t) || (!!running && !n);
     b.innerHTML = working ? '<span class="spinner" aria-hidden="true"></span>' : svg('arrowUp');
     b.setAttribute('aria-busy', String(working));
-    b.disabled = !t || running || !n || sending || !!settingSaves || !a.ok;
+    b.disabled = !t || !n || sending || !!settingSaves || !a.ok;
     const ready = plain() ? T.memoSend : talkOf(t) ? T.talkSend(n) : T.send(n), none = plain() ? T.memoSendNone : T.sendNone;
-    const why = settingSaves ? T.savingSettings : sending ? T.sending : running ? T.sendBusy : !ai ? T.sendLoading : !a.ok ? T.sendNoAi(a.p?.name || 'AI') : n ? ready : none;
-    tip(b, why, n && a.ok && !running ? '⌘ Enter' : '');
+    const why = settingSaves ? T.savingSettings : sending ? T.sending : !ai ? T.sendLoading : !a.ok ? T.sendNoAi(a.p?.name || 'AI') : n ? running ? T.queueSend : ready : none;
+    tip(b, why, n && a.ok ? '⌘ Enter' : '');
   }
   // ［ページ］は図を選んでいるとき、［固定］はページ・図が対象のときだけ出す。説明（tip.js）には、押したときの行き先とそのキーを出す
   function toggles(cur) {
@@ -1077,17 +1147,33 @@ export function makeChat(ctx) {
     else if (act === 'talk') { const t = tab(); if (t) { if (talks[t.id]) delete talks[t.id]; else talks[t.id] = true; store('talk', talks); renderCompose(); } }
     else if (act === 'unattach' && t && el.dataset.pending) { dropPending(t, el.dataset.pending); render(); }
     else if (act === 'unattach' && t) patchTab(t, { attach: (t.attach || []).filter(x => x.path !== el.dataset.path) });
-    else if (act === 'copy-message' && r) {
-      try { await navigator.clipboard.writeText(r.items[+el.dataset.item].text); toast(S.copied); }
+    else if ((act === 'copy-message' || act === 'copy-reply') && r) {
+      const index = el.dataset.item;
+      const text = act === 'copy-message' ? r.items[+index].text
+        : replyText(index === undefined ? r.summary : r.results[+index].text);
+      try { await navigator.clipboard.writeText(text); toast(S.copied); }
       catch {
         const field = document.createElement('textarea');
-        field.readOnly = true; field.value = r.items[+el.dataset.item].text;
+        field.readOnly = true; field.value = text;
         field.setAttribute('aria-label', S.copyManual);
         el.closest('.chat-message-actions').append(field);
         field.focus(); field.select(); toast(S.copyFailed);
       }
     }
     else if (act === 'edit-message' && r) editMessage(r, +el.dataset.item);
+    else if ((act === 'apply' || act === 'discard') && r) {
+      if (act === 'apply') {
+        if (applying.has(r.id)) return;
+        applying.add(r.id);
+        renderLog();
+        $('.chat-log').scrollTop = $('.chat-log').scrollHeight;
+      } else el.disabled = true;
+      try { await api(`${base}/rounds/${r.id}/${act}`, {method: 'POST'}); }
+      catch (e) {
+        applying.delete(r.id);
+        if (alive) { renderLog(); toast(e.message); }
+      }
+    }
     else if (act === 'cancel' && r) cancel(r);
     else if (act === 'restore' && r) restore(r);
     else if (act === 'continue-model' && r) { selectTab(r.tab); continueId = r.id; render(); picker.open('models', interruptedReview(r) ? 'review' : null); }
@@ -1206,7 +1292,7 @@ export function makeChat(ctx) {
     stripRendered(strip) { renderDots(strip); },
     rendered() { render(); },
     destroy() {
-      alive = false; off(); dialog?.remove(); picker.destroy();
+      alive = false; off(); logEvents.abort(); dialog?.remove(); picker.destroy();
       for (const t of allTabs()) if (timers[t.id]) { clearTimeout(timers[t.id]); api(`${base}/tabs/${t.id}`, { method: 'PATCH', body: { drafts: t.drafts } }).catch(() => {}); }
       if (side) side.textContent = '';
     },

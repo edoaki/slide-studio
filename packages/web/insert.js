@@ -303,7 +303,7 @@ export function makeInsert(ctx) {
     let y = r.bottom + 6;
     if (y + h > innerHeight - 8) y = Math.max(8, r.top - h - 6);
     node.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left))}px`;
-    node.style.top = `${y}px`;
+    node.style.top = `${Math.max(8, y)}px`;
   }
   // slash：{ ta, ls }（原稿の / から開いたとき。選ぶと / と絞り込みの文字を消す）
   function openMenu({ rect, query = '', slash = null, target = null }) {
@@ -369,13 +369,17 @@ export function makeInsert(ctx) {
   // 原稿のブロック表示の行頭の /（全角の ／ でもよい）
   function slashInput(e) {
     const ta = e.target;
-    if (!ta.matches?.('#qblocks textarea.text')) return;
+    if (ta !== ctx.editor.ta && !ta.matches?.('#qblocks textarea.text')) return;
     const a = ta.selectionStart, v = ta.value;
-    const ls = v.lastIndexOf('\n', a - 1) + 1, line = v.slice(ls, a), rest = v.slice(a).split('\n')[0];
-    if (a !== ta.selectionEnd || !/^[/／][^\s/／]*$/.test(line) || rest.trim()) { if (menu?.slash) closeMenu(); dismissed = null; return; }
+    const ls = v.lastIndexOf('\n', a - 1) + 1, line = v.slice(ls, a);
+    const command = /(?:^|[\s。、！？\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])([/／][^\s/／]*)$/u.exec(line);
+    if (a !== ta.selectionEnd || !command) { if (menu?.slash) closeMenu(); dismissed = null; return; }
     if (dismissed === ta && menu == null) return;
-    const r = ta.getBoundingClientRect(), lineTop = r.top + (v.slice(0, ls).split('\n').length) * 21;
-    openMenu({ rect: { left: r.left + 8, right: r.left + 8, top: lineTop - 21, bottom: Math.min(lineTop, r.bottom) }, query: line.slice(1), slash: { ta, ls } });
+    const lineNumber = v.slice(0, ls).split('\n').length - 1;
+    const r = ta.getBoundingClientRect();
+    const rawLine = ta === ctx.editor.ta && ctx.editor.pre.children[lineNumber];
+    const lineTop = rawLine ? rawLine.getBoundingClientRect().bottom : r.top + (lineNumber + 1) * 21;
+    openMenu({ rect: { left: r.left + 8, right: r.left + 8, top: lineTop - 21, bottom: Math.min(lineTop, r.bottom) }, query: command[1].slice(1), slash: { ta, ls: a - command[1].length } });
   }
   document.addEventListener('input', slashInput);
 

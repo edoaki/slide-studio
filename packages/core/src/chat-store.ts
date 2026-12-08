@@ -7,7 +7,7 @@ import { atomicWriteFile } from './atomic.js';
 import { assertWorkspacePath, isInsideRoot } from './paths.js';
 import { fig_refs } from './figures.js';
 import * as roles from './ai-roles.js';
-export const ACTIVE = new Set(['run', 'check', 'review']);
+export const ACTIVE = new Set(['queued', 'run', 'check', 'review']);
 export const COLORS = ['#3D86F5', '#DD8A45', '#8A63D2', '#5E9E2E', '#D2558A', '#2A9D8F', '#B5852A'];
 export const TARGET_KEY =
   /^(deck|fig:([a-z0-9][a-z0-9-]*)\/[a-z0-9][a-z0-9-]*|@\d+|[^\s/\\@][^\s/\\]{0,199})$/u;
@@ -95,7 +95,9 @@ export class ChatStore {
     return path;
   }
   private newTab(data: ChatData, mode: roles.Mode): ChatTab {
-    const last = this.ws.prefs().ai_last;
+    const prefs = this.ws.prefs();
+    const selection = prefs.ai_last_selection;
+    const last = record(selection) ? selection.model : prefs.ai_last;
     return {
       id: 't' + randomUUID().replaceAll('-', '').slice(0, 8),
       name: '新しいタブ',
@@ -106,7 +108,7 @@ export class ChatStore {
       drafts: {},
       auto_name: true,
       model: roles.supported(last) ? last : null,
-      effort: null,
+      effort: roles.supported(last) && record(selection) && typeof selection.effort === 'string' ? selection.effort : null,
       attach: [],
       mode,
       ai_roles: {},
@@ -369,7 +371,9 @@ export class ChatStore {
     Object.assign(saved, tab);
     for (const key of Object.keys(saved)) if (!(key in tab)) delete saved[key];
     await this.save(deck);
-    if (modelChanged) this.ws.set_prefs({ ai_last: tab.model });
+    if (modelChanged || 'effort' in body) {
+      this.ws.set_prefs({ ai_last_selection: { model: tab.model ?? this.options.defaultModel(), effort: tab.effort } });
+    }
     if (Object.keys(body).some((k) => !['drafts', 'attach'].includes(k))) this.broadcast(deck);
     return saved;
   }

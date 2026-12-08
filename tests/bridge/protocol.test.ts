@@ -326,6 +326,8 @@ test('direct editing boundary rejects unknown operations, invalid author layouts
  assert.equal(event('cover.intent',{...base,kind:'commit',state}),true);
  assert.equal(event('cover.intent',{...base,kind:'commit',state:{...state,values:{...state.values,size:Infinity}}}),false);
  assert.equal(event('text.state',{...base,lease:'session',kind:'finished',html:'text',state:null}),true);
+ assert.equal(event('text.state',{...base,lease:'session',kind:'finished',html:null,selectKey:'p0/1',state:null}),true);
+ assert.equal(event('text.state',{...base,lease:'session',kind:'finished',html:null,selectKey:123,state:null}),false);
  assert.equal(event('text.state',{...base,lease:'session',kind:'finished',html:'x'.repeat(1000001),state:null}),false);
  assert.equal(event('text.state',{...base,lease:'session',kind:'finished',html:'text',state:{rect:{left:NaN}}}),false);
 });

@@ -12,10 +12,15 @@ import { codexLimits, claudeLimits, type Limits } from './limits.js';
 export interface RunEvent {session?:string;step?:{id:string|null;kind:string;text:string;exit?:number};usage?:{used:number|null;window:number|null};limits?:Limits;final?:unknown}
 export interface NativeOptions {deck:string;role:RoleId;outputSchema?:JsonObject|null;prompt:string;model:string;effort?:string|null;session?:string|null;images?:string[];readonly:boolean;web:boolean;signal?:AbortSignal;onEvent:(event:RunEvent)=>void}
 const object=(value:unknown):value is JsonObject=>!!value&&typeof value==='object'&&!Array.isArray(value);
-export function schema(role:RoleId):JsonObject|null{
+export function schema(role:RoleId, scopedReview = false):JsonObject|null{
  const chat=JSON.parse(readAsset('ai','schema.json'));const questions=chat.properties.questions;
  if(role==='chat')return chat;
- if(role==='review')return {type:'object',additionalProperties:false,properties:{summary:{type:'string'},issues:{type:'array',items:{type:'object',additionalProperties:false,properties:{target:{type:'string'},message:{type:'string'},suggestion:{type:'string'}},required:['target','message','suggestion']}}},required:['summary','issues']};
+ if(role==='review'){
+   const properties: JsonObject = {target:{type:'string'},message:{type:'string'},suggestion:{type:'string'}};
+   if (scopedReview) properties.affected_key = {type:'string'};
+   const issue = {type:'object',additionalProperties:false,properties,required:Object.keys(properties)};
+   return {type:'object',additionalProperties:false,properties:{summary:{type:'string'},issues:{type:'array',items:issue}},required:['summary','issues']};
+ }
  if(role==='theme')return {type:'object',additionalProperties:false,properties:{summary:{type:'string'},questions},required:['summary','questions']};
  if(role==='draft')return {type:'object',additionalProperties:false,properties:{reply:{type:'string'},slides:{type:'string'},rebuild:{type:'boolean'},questions},required:['reply','slides','rebuild','questions']};return null;
 }

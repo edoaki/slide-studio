@@ -58,7 +58,11 @@ export function makeQmdBlocks(ctx) {
   let writing = false;
   function write(text, opts, key) {
     writing = true;
-    try { ctx.setText(text, opts); if (opts?.typing) ctx.editor.setText(ctx.text, { caret: opts.caret }); ctx.blocks?.select(key ?? null); }
+    try {
+      ctx.setText(text, opts);
+      if (opts?.typing) ctx.editor.setText(ctx.text, { caret: opts.caret });
+      ctx.blocks?.selectAfterWrite(key ?? null);
+    }
     finally { writing = false; }
     chrome();
   }
@@ -837,6 +841,7 @@ export function makeQmdBlocks(ctx) {
   const layoutObserver = new ResizeObserver(() => { if (!dead) chrome(); });
   layoutObserver.observe(pagesEl);
   ctx.qmdBlocks = {
+    get writing() { return writing; },
     // スライドでカーソルを合わせているブロック（inject/edit.js から）
     hover(key) { if (key !== slideHover) { slideHover = key; chrome(); } },
     mark() {

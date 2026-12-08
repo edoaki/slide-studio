@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname } from "node:path";
+import { isTag, type Element } from "domhandler";
 import * as cheerio from "cheerio";
 import type { Diagnostic } from "../../contracts/src/desktop.js";
 import { BUNDLE_CSP } from "./bundle-policy.js";
@@ -35,9 +36,11 @@ const MIME: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
+type BundleDiagnostic = Diagnostic & {page?: number};
+
 export interface BundleResult {
   html: string;
-  warnings: Diagnostic[];
+  warnings: BundleDiagnostic[];
 }
 
 function isExternalReference(value: string): boolean {
@@ -81,14 +84,14 @@ function escapeStyleText(value: string): string {
 
 class Bundler {
   readonly #root: string;
-  readonly #warnings: Diagnostic[] = [];
+  readonly #warnings: BundleDiagnostic[] = [];
   #totalBytes = 0;
 
   constructor(root: string) {
     this.#root = root;
   }
 
-  get warnings(): Diagnostic[] {
+  get warnings(): BundleDiagnostic[] {
     return this.#warnings;
   }
 
@@ -191,7 +194,20 @@ class Bundler {
     const $ = cheerio.load(html);
     if (depth === 0) $("head").prepend($("<meta>").attr("http-equiv","Content-Security-Policy").attr("content",BUNDLE_CSP));
 
-    $("script[src]").each((_index, element) => {
+    // A warning from an embedded document belongs to its containing slide.
+    const visit = (selector: string, process: (element: Element) => void) => {
+      $(selector).each((_index, element) => {
+        if (!isTag(element)) return;
+        const owner = depth === 0 ? $(element).closest('#stage > section.slide').attr('data-page') : undefined;
+        const first = this.#warnings.length;
+        process(element);
+        if (owner && /^\d+$/u.test(owner)) {
+          for (let i = first; i < this.#warnings.length; i++) this.#warnings[i]!.page = Number(owner);
+        }
+      });
+    };
+
+    visit("script[src]", element => {
       const node = $(element);
       const src = node.attr("src") ?? "";
       if (!src) {
@@ -223,7 +239,7 @@ class Bundler {
       node.removeAttr("crossorigin");
     });
 
-    $("script[type='module']:not([src])").each((_index, element) => {
+    visit("script[type='module']:not([src])", element => {
       const node = $(element);
       if (node.attr("data-ss-bundled") !== undefined) {
         node.removeAttr("data-ss-bundled");
@@ -233,7 +249,7 @@ class Bundler {
       node.text(escapeScriptText(this.#moduleSource(source, baseDirectory, depth + 1, stack)));
     });
 
-    $('link[rel="stylesheet"]').each((_index, element) => {
+    visit('link[rel="stylesheet"]', element => {
       const node = $(element);
       const href = node.attr("href") ?? "";
       if (!href || isSpecialReference(href)) {
@@ -262,7 +278,7 @@ class Bundler {
       node.replaceWith(style);
     });
 
-    $("img[src], source[src], video[src], audio[src]").each((_index, element) => {
+    visit("img[src], source[src], video[src], audio[src]", element => {
       const node = $(element);
       const src = node.attr("src") ?? "";
       if (!src) {
@@ -283,7 +299,7 @@ class Bundler {
       node.attr("src", dataUri(local.path, local.bytes));
     });
 
-    $("iframe[src]").each((_index, element) => {
+    visit("iframe[src]", element => {
       const node = $(element);
       const src = node.attr("src") ?? "";
       if (!src) {
@@ -316,7 +332,7 @@ class Bundler {
       node.attr("tabindex", "-1");
     });
 
-    $("object[data]").each((_index, element) => {
+    visit("object[data]", element => {
       const node = $(element);
       const src = node.attr("data") ?? "";
       if (!src) {
@@ -337,12 +353,12 @@ class Bundler {
       node.attr("data", dataUri(local.path, local.bytes));
     });
 
-    $("[srcset]").each((_index, element) => {
+    visit("[srcset]", element => {
       this.#warn("SRCSET_UNSUPPORTED", "srcset is not bundled; use a single src attribute.");
       $(element).removeAttr("srcset");
     });
 
-    $("style").each((_index, element) => {
+    visit("style", element => {
       const node = $(element);
       if (node.attr("data-ss-bundled") !== undefined) {
         node.removeAttr("data-ss-bundled");
@@ -351,7 +367,7 @@ class Bundler {
       node.text(escapeStyleText(this.#css(node.text(), baseDirectory, depth + 1, stack)));
     });
 
-    $("[style]").each((_index, element) => {
+    visit("[style]", element => {
       const node = $(element);
       node.attr("style", this.#css(node.attr("style") ?? "", baseDirectory, depth + 1, stack));
     });

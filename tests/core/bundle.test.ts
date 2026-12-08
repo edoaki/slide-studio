@@ -41,6 +41,14 @@ test("bundle rejects assets outside the workspace and diagnoses external ones", 
   assert.doesNotMatch(external.html, /example\.invalid/u);
 });
 
+test("missing media in an embedded figure is attributed to the containing source page", async t => {
+  const root = await scratch(t);
+  await writeFile(join(root, "figure.html"), '<img src="missing.png">');
+  const html = '<main id="stage"><section class="slide" data-page="0"><iframe src="figure.html"></iframe></section></main>';
+  const {warnings} = bundleHtml(html, root, root);
+  assert.deepEqual(warnings.map(w => [w.code, w.page]), [["MISSING_ASSET", 0]]);
+});
+
 test("bundleCss resolves url() against its own stylesheet directory", async (t) => {
   const root = await scratch(t);
   const styles = join(root, "assets", "styles");

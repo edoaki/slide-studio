@@ -114,8 +114,16 @@ export function static_issues(ws: Workspace, deck: string, r: RenderedDeck): Iss
   // Inspect rendered slide content so fenced examples and inline code stay inert.
   const $ = load(r.html ?? '');
   const slideNodes = $('#stage > section.slide');
+  const citationPages = new Map<string, Set<number>>();
   for (const slide of r.slides) {
     const node = slideNodes.eq(slide.index);
+    node.find('[data-cites]').each((_i, element) => {
+      for (const key of ($(element).attr('data-cites') ?? '').split(/\s+/u)) {
+        const pages = citationPages.get(key) ?? new Set<number>();
+        pages.add(slide.index);
+        citationPages.set(key, pages);
+      }
+    });
     const active = node
       .find('*')
       .addBack()
@@ -206,11 +214,19 @@ export function static_issues(ws: Workspace, deck: string, r: RenderedDeck): Iss
   }
   if (doc.unclosed_at !== null) issue('error', 'structure', '閉じていない囲み（::: か ```）があります');
   if (doc.preamble.trim()) issue('warning', 'structure', '最初のページの見出しより前の本文は表示されません');
+  const citationIssue = (level: string, kind: string, message: string, key: string) => {
+    const slides = citationPages.get(key);
+    if (!slides) return issue(level, kind, message, {citation_key: key});
+    for (const index of slides) {
+      const slide = r.slides[index]!;
+      issue(level, kind, message, {citation_key: key, slide: index, page: slide.page, page_id: slide.page == null ? undefined : doc.pages[slide.page]?.id});
+    }
+  };
   for (const key of r.missing_cites)
-    issue('error', 'citation', `引用キーが reference.bib にありません: ${key}`, { citation_key: key });
+    citationIssue('error', 'citation', `引用キーが reference.bib にありません: ${key}`, key);
   for (const e of bibListing(ws.bib(deck)))
     if (e.unverified && r.cited.includes(e.key))
-      issue('warning', 'unverified', `未確認の文献: ${e.key}`, { citation_key: e.key });
+      citationIssue('warning', 'unverified', `未確認の文献: ${e.key}`, e.key);
   for (const u of r.unsupported)
     issue('warning', 'unsupported', String(u.message), {
       page: u.page,
@@ -219,6 +235,8 @@ export function static_issues(ws: Workspace, deck: string, r: RenderedDeck): Iss
   out.push(...(warning_issues(r) as Issue[]));
   return out;
 }
+class InspectionChanged extends Error {}
+
 export class OutputService {
   private scheduled = new Map<string, NodeJS.Timeout>();
   private background = new Map<string, Promise<unknown>>();
@@ -467,6 +485,18 @@ export class OutputService {
     progress: (n: number) => void,
     persist = true,
   ): Promise<Built> {
+    // An edit can settle while Chromium is rendering. Discard those images and check the latest inputs.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.inspectVersion(ws, deck, pdf, progress, persist);
+      } catch (error) {
+        if (!(error instanceof InspectionChanged) || attempt >= 2) throw error;
+      }
+    }
+  }
+  private async inspectVersion(
+    ws: Workspace, deck: string, pdf: boolean, progress: (n: number) => void, persist: boolean,
+  ): Promise<Built> {
     const v = version(ws, deck),
       key = ws.root + '\0' + deck;
     const old = this.cache.get(key);
@@ -486,7 +516,9 @@ export class OutputService {
     const issues = static_issues(ws, deck, r);
     progress(15);
     const bundled = bundleHtml(r.html, ws.deck_dir(deck), ws.root);
-    for (const w of bundled.warnings) issues.push({ level: 'error', kind: 'resource', message: w.message });
+    for (const w of bundled.warnings) issues.push({ level: 'error', kind: 'resource', message: w.message,
+      ...(w.page === undefined ? {} : {page: w.page, page_id: r.doc.pages[w.page]?.id}),
+    });
     progress(25);
     const priorityIndices = this.priorities.get(key);
     this.priorities.delete(key);
@@ -502,11 +534,13 @@ export class OutputService {
     for (const step of inspection.steps)
       if (Array.isArray(step.layout))
         for (const found of step.layout)
-          if (found && typeof found === 'object')
-            issues.push({ ...(found as Issue), slide: step.slide, step: step.step });
+          if (found && typeof found === 'object') {
+            const page = r.slides[step.slide];
+            issues.push({ ...(found as Issue), page: page?.page, page_id: page?.page == null ? undefined : r.doc.pages[page.page]?.id, slide: step.slide, step: step.step });
+          }
     progress(85);
     if (JSON.stringify(v) !== JSON.stringify(version(ws, deck)))
-      throw Error('原稿や依存ファイルが変わっています。再試行してください');
+      throw new InspectionChanged('検査中に原稿や依存ファイルの変更が続いたため、検査を完了できませんでした。再試行してください');
     const result: CheckResult = {
       version: v,
       checked_at: Date.now() / 1000,

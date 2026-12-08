@@ -212,13 +212,16 @@ export function makeHandles(host) {
         return { left: a.left + a.width - 4, top: t.top, width: 8, height: t.height };
       }, () => {
         const s = scale(), start = cells.map(td => td.getBoundingClientRect().width / s), limit = room();
+        // 中央寄せの表は左右に広がるので、右端をポインターに合わせるには移動量の2倍だけ幅を変える。
+        const margins = table.computedStyleMap?.();
+        const centered = margins?.get('margin-left')?.value === 'auto' && margins.get('margin-right')?.value === 'auto';
         const styled = [table, ...table.querySelectorAll('th,td')], before = styled.map(e => e.getAttribute('style')), group = table.querySelector('colgroup'), others = start.reduce((a, b) => a + b, 0) - start[n - 1];
         let ws = null;
         return {
           move(dx) {
             group?.remove();
             const v = [...start], i = j - 1;
-            if (last) v[i] = Math.min(limit - others, Math.max(MIN.tableCol, start[i] + dx));
+            if (last) v[i] = Math.min(limit - others, Math.max(MIN.tableCol, start[i] + dx * (centered ? 2 : 1)));
             else { const d = Math.min(start[j] - MIN.tableCol, Math.max(MIN.tableCol - start[i], dx)); v[i] += d; v[j] -= d; }
             ws = v.map(Math.round);
             const total = ws.reduce((a, b) => a + b, 0);

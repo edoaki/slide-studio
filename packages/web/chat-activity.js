@@ -5,7 +5,7 @@ const T = S.ai;
 
 // 下書きのチャットの返事（Markdown）の一部だけを表示に使う：見出し・箇条書き・太字・コード。ほかは文字のまま
 export function mdLite(text) {
-  const inline = s => (s.includes(T.decisionMarker) ? `<span class="decision-needed">${format(s)}</span>` : format(s));
+  const inline = s => (s.trimStart().replace(/^\*\*/u, '').startsWith(T.decisionMarker) ? `<span class="decision-needed">${format(s)}</span>` : format(s));
   const format = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   const out = [];
   let list = null;

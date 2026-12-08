@@ -63,6 +63,9 @@ const MAIN_STRINGS = Object.freeze({
   exportHtml: "HTMLを書き出す",
   exportPdf: "PDFを書き出す（試験的）",
   chooseWorkspace: "保管フォルダを選ぶ",
+  closeSaveError: "変更を保存できませんでした",
+  closeSaveDetail: "保存せずに終了すると、未保存の変更は失われます。",
+  closeSaveButtons: ["保存を再試行", "編集に戻る", "保存せずに終了"],
   startupError: "Slide Studio を起動できません",
   pandocMissing: (path: string) =>
     `Pandoc が見つかりません: ${path}。「npm run setup:pandoc」を実行してください。`,
@@ -314,10 +317,15 @@ function safeFileStem(title: string): string {
 }
 
 function applySessionPolicy(target: Session): void {
-  target.setPermissionRequestHandler((_contents, _permission, callback) => {
-    callback(false);
+  const allowClipboardWrite = (contents: Electron.WebContents | null, permission: string, isMainFrame: boolean, url?: string) =>
+    permission === 'clipboard-sanitized-write' && isMainFrame && !!mainWindow && !mainWindow.isDestroyed()
+    && contents === mainWindow.webContents && !!adminOriginValue && !!url && URL.canParse(url)
+    && new URL(url).origin === adminOriginValue;
+  target.setPermissionRequestHandler((contents, permission, callback, details) => {
+    callback(allowClipboardWrite(contents, permission, details.isMainFrame, details.requestingUrl));
   });
-  target.setPermissionCheckHandler(() => false);
+  target.setPermissionCheckHandler((contents, permission, origin, details) =>
+    allowClipboardWrite(contents, permission, details.isMainFrame, origin));
   target.on("will-download", (event, item, contents) => {
     // Only authenticated admin UI creates these local export blobs.
     const trusted = mainWindow && contents === mainWindow.webContents && desktopHost
@@ -374,26 +382,41 @@ function installWindowPolicy(window: BrowserWindow): void {
   const contents = window.webContents;
   let completingClose = false;
   let preparingLeave: Promise<void> | null = null;
-  const leaveAfterSave = (action: () => void) => {
+  let closeRequested = false;
+  const leaveAfterSave = (close = false, unloadBlocked = false) => {
+    closeRequested ||= close;
     if (preparingLeave || contents.isDestroyed()) return;
     preparingLeave = (async () => {
-      const current = contents.getURL();
-      // Authored content runs in a different origin. Never execute this
-      // trusted UI call in an authored frame or an external document.
-      if (mainNavigationAllowed(current) && /^\/(?:deck\/|agents$)/u.test(new URL(current).pathname)) {
-        const saved: unknown = await contents.executeJavaScript(
-          "import('/web/app.js').then(module => module.flushBeforeLeave())", true,
-        );
-        if (saved !== true) return;
+      while (!contents.isDestroyed()) {
+        const current = contents.getURL();
+        // Only the trusted application document owns pending writes.
+        if (mainNavigationAllowed(current) && /^\/(?:deck\/|agents$)/u.test(new URL(current).pathname)) {
+          const saved: unknown = !unloadBlocked && await contents.executeJavaScript(
+            "import('/web/app.js').then(module => module.flushBeforeLeave())", true,
+          ).catch(() => false);
+          if (contents.isDestroyed()) return;
+          if (saved !== true) {
+            if (!closeRequested) return;
+            const { response } = await dialog.showMessageBox(window, {
+              type: 'warning', message: MAIN_STRINGS.closeSaveError, detail: MAIN_STRINGS.closeSaveDetail,
+              buttons: MAIN_STRINGS.closeSaveButtons, defaultId: 0, cancelId: 1,
+            });
+            if (response === 0) { unloadBlocked = false; continue; }
+            if (response === 2 && !window.isDestroyed()) window.destroy();
+            return;
+          }
+        }
+        if (closeRequested) { completingClose = true; window.close(); }
+        else contents.reload();
+        return;
       }
-      if (!contents.isDestroyed()) action();
     })().catch(error => { console.error('[desktop] could not finish automatic save', error instanceof Error ? error.message : 'unknown error'); })
-      .finally(() => { preparingLeave = null; });
+      .finally(() => { preparingLeave = null; closeRequested = false; });
   };
   window.on('close', event => {
     if (completingClose || shuttingDown) return;
     event.preventDefault();
-    leaveAfterSave(() => { completingClose = true; window.close(); });
+    leaveAfterSave(true);
   });
   contents.setWindowOpenHandler(({ url }) => {
     if (window === mainWindow && isProjectionUrl(url)) {
@@ -424,7 +447,7 @@ function installWindowPolicy(window: BrowserWindow): void {
     const reload = key === "f5" || ((input.control || input.meta) && key === "r");
     if (reload && !shuttingDown) {
       event.preventDefault();
-      leaveAfterSave(() => contents.reload());
+      leaveAfterSave();
     }
   });
   contents.on("will-navigate", (...args: unknown[]) => {
@@ -471,10 +494,9 @@ function installWindowPolicy(window: BrowserWindow): void {
   });
 
   contents.on("will-prevent-unload", () => {
-    // Cancel this unload. Programmatic reloads can bypass before-input-event;
-    // retry only after autosave succeeds, without a destructive-choice dialog.
+    const close = completingClose;
     completingClose = false;
-    setTimeout(() => leaveAfterSave(() => contents.reload()), 0);
+    setTimeout(() => leaveAfterSave(close, close), 0);
   });
 }
 

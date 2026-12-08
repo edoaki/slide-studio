@@ -4,14 +4,14 @@ import { mkdtemp, rm, writeFile, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Workspace } from '../../packages/core/src/workspace.js';
-import { OutputService } from '../../apps/server/output.js';
+import { OutputService, version } from '../../apps/server/output.js';
 import * as audit from '../../apps/server/audit.js';
 import {argumentsOf, runCommand} from '../../apps/cli/commands.js';
 
 async function fixture(t: TestContext, error = false) {
   const root = await mkdtemp(join(tmpdir(), 'studio-audit-')); t.after(() => rm(root, {recursive: true, force: true}));
   const ws = Workspace.open(root); ws.new_deck('talk', 'test');
-  const output = {audit: async () => ({pages: [{index: 0, id: 'intro'}], result: {checked_at: 1, errors: error ? [{level: 'error', kind: 'layout', message: 'overflow', slide: 0, step: 0}] : [], warnings: [{level: 'warning', kind: 'layout', message: 'small', slide: 0, step: 0}]}, inspection: {screenshots: [{slide: 0, step: 0, bytes: Buffer.from('image-0')}, {slide: 0, step: 1, bytes: Buffer.from('image-1')}]}})} as unknown as OutputService;
+  const output = {audit: async () => ({pages: [{index: 0, id: 'intro'}], result: {version: version(ws, 'talk'), checked_at: 1, errors: error ? [{level: 'error', kind: 'layout', message: 'overflow', slide: 0, step: 0}] : [], warnings: [{level: 'warning', kind: 'layout', message: 'small', slide: 0, step: 0}]}, inspection: {screenshots: [{slide: 0, step: 0, bytes: Buffer.from('image-0')}, {slide: 0, step: 1, bytes: Buffer.from('image-1')}]}})} as unknown as OutputService;
   const report = await audit.run(ws, 'talk', output);
   const review = {reviewer: 'fixture', states: report.states.map(s => ({id: s.id, note: '文字と図を確認'})), decisions: report.issues.map(i => ({id: i.id, decision: 'accepted', reason: '確認済み'})), visual_issues: []};
   return {ws, report, review, output};

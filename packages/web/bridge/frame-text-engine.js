@@ -21,9 +21,8 @@ listen(document, 'click', e => {
   e.preventDefault();
 }, true);
 // touched：編集を始めてから文字を変えたか。created：⌥WASD で足した、まだ原稿に無いブロック（終えたら元に戻す）
-// finishing：編集の外を押して編集を終えている途中（その押した所は、終わってから選ぶ）
 // plain：太字・斜体・リンクを使わない編集（表紙のタイトル・副題）
-let handlers = null, active = null, original = '', touched = false, created = null, swallow = false, finishing = null, plain = false;
+let handlers = null, active = null, original = '', touched = false, created = null, swallow = false, plain = false;
 const inHeading = () => !!active?.matches('.slide > h1, .slide > h2');
 const elements = key => [...document.querySelectorAll('[data-slide-studio]:not(.slide-studio-step-badge)')].filter(el => el.dataset.slideStudio === key);
 // event.target のいちばん近いブロックを使う。箱の枠・余白から子へ選択を飛ばさない。
@@ -335,18 +334,18 @@ const editor = {
     return true;
   },
   // 入力は打つたびに親へ渡して原稿に反映している。終えるときは最後の内容を渡す（戻すのは ⌘Z）
-  async finish() {
+  async finish(options = {}) {
     if (!active) return;
     const el = active; active = null;
     if (created) {
       const html = touched && el.textContent.trim() ? el.outerHTML : null;
       created(); created = null;
-      await handlers.finished(html, { created: true });
+      await handlers.finished(html, { ...options, created: true });
       return;
     }
     const html = touched ? el.outerHTML : null;
     closeActive(el);
-    await handlers.finished(html);
+    await handlers.finished(html, options);
   },
   // 持って動かしたあとのクリックは選択にしない
   swallowClick() { swallow = true; setTimeout(() => { swallow = false; }, 0); },
@@ -427,11 +426,26 @@ listen(document, 'beforeinput', e => {
   document.execCommand('insertLineBreak');
 }, true);
 // 印は選択・ドラッグ・プレイヤーのクリックへ流さない。編集中なら保存後にメニューを開く。
+let outsidePointer = null;
 listen(document, 'pointerdown', e => {
+  outsidePointer = null;
   if (active && !active.contains(e.target)) {
     const next = inCell() ? e.target.closest('td,th') : null;
-    if (next && next.closest('table') === active.closest('table')) { moveToCell(next, true); return; }
-    e.preventDefault(); editor.finish();
+    if (next && next.closest('table') === active.closest('table') && moveToCell(next, true)) return;
+    e.preventDefault();
+    const target = e.target.closest('[data-slide-studio]');
+    // Removing an empty insertion can move the next paragraph before click fires.
+    // Capture the destination while the pointer is still over it.
+    if (e.button === 0 && !e.target.closest('button,a,.slide-studio-step-badge,.toc-list li,.cover-authors,.slide > h1,.slide > h2')) {
+      outsidePointer = e.pointerId;
+      editor.finish({ selectKey: target?.dataset.slideStudio ?? null });
+    } else editor.finish({ selectKey: null });
+  }
+}, true);
+listen(document, 'click', e => {
+  if (outsidePointer !== null && e.pointerId === outsidePointer) {
+    outsidePointer = null;
+    e.preventDefault(); e.stopImmediatePropagation();
   }
 }, true);
 listen(window, 'keydown', e => {
